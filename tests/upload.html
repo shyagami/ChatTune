@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="pt-BR">
+<meta charset="utf-8">
+<title>CTUNE-52 · Prévia local</title>
+<label>Simular seleção para envio <input type="file" id="arquivo"></label>
+<output role="status" id="estado"></output>
+<script>
+var arquivo = document.querySelector("#arquivo");
+arquivo.addEventListener("change", function () {
+  document.querySelector("#estado").textContent =
+    arquivo.files.length ? "Preparando envio…" : "";
+});
+</script>
+<p>Teste local sem transmissão de arquivos. A resposta do servidor está retida.</p>
+</html>

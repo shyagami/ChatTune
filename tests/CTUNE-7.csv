@@ -1,0 +1,14 @@
+subtask,caso,meio,operacao,dia_fechamento,competencia_confirmada,valor_brl,centavos_esperados,competencia_esperada,ocorrencias_esperadas
+CTUNE-21,centavo,Pix,2026-01-15,,,0.01,1,2026-01,1
+CTUNE-21,precisao,debito,2026-03-31,,,19.99,1999,2026-03,1
+CTUNE-20,antes,credito,2026-03-09,10,,1.00,100,2026-03,1
+CTUNE-20,no_fechamento,credito,2026-03-10,10,,1.00,100,2026-04,1
+CTUNE-20,apos,credito,2026-03-11,10,,1.00,100,2026-04,1
+CTUNE-20,fevereiro,credito,2026-02-28,31,,1.00,100,2026-03,1
+CTUNE-20,bissexto_antes,credito,2028-02-28,31,,1.00,100,2028-02,1
+CTUNE-20,bissexto_fechamento,credito,2028-02-29,31,,1.00,100,2028-03,1
+CTUNE-20,virada,credito,2026-12-31,31,,1.00,100,2027-01,1
+CTUNE-26,confirmacao_substitui_provisorio,credito,2026-03-10,10,2026-03,1.00,100,2026-03,1
+CTUNE-21,pix_junho,Pix,2026-06-25,,,45.90,4590,2026-06,1
+CTUNE-20,fechamento_junho,credito,2026-06-25,25,,45.90,4590,2026-07,1
+CTUNE-26,troca_junho_julho,credito,2026-06-24,25,2026-07,45.90,4590,2026-07,1
