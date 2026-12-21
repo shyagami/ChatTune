@@ -52,3 +52,29 @@ class Documentos(unittest.TestCase):
         self.assertEqual(saida.getvalue().count(b"event: linha"), 2)
         self.assertLess(saida.getvalue().index(b"Alimentos"), saida.getvalue().index(b"incerta"))
         self.assertIsNotNone(m.completa_ms)
+
+
+class ModeloExterno(unittest.TestCase):
+    @patch("documentos.HTTPSConnection")
+    def test_somente_nome_verificado(self, https):
+        import json
+        from documentos import llm_externo
+        nomes = ("Padaria Sol",)
+        transporte = llm_externo(host="servico.invalid", modelo="exemplo", chave="ficticia",
+                                  comerciais=nomes, opcoes=["Alimentação","Outros"])
+        resposta = https.return_value.getresponse.return_value
+        resposta.status = 200
+        resposta.read.return_value = json.dumps(
+            {"choices":[{"message":{"content":json.dumps({"categoria":"Alimentação"})}}]}).encode()
+        proposta = processar("15/06/2026 Padaria Sol R$ 45,90", True, nomes, {}, transporte)
+        self.assertEqual(proposta.categoria,"Alimentação")
+        pedido = json.loads(https.return_value.request.call_args.args[2])
+        self.assertEqual(json.loads(pedido["messages"][1]["content"]), {"descricao":"Padaria Sol"})
+        for dado in ("45,90","15/06/2026","ficticia"):
+            self.assertNotIn(dado, json.dumps(pedido))
+        for corpo in [b'{"descricao":"Ana Exemplo"}', b'{"descricao":"Padaria Sol","valor":4590}']:
+            with self.assertRaises(ValueError):
+                transporte(corpo)
+        https.assert_called_once()
+        resposta.status = 302
+        self.assertIsInstance(processar("15/06/2026 Padaria Sol R$ 45,90", True, nomes, {}, transporte),Revisao)

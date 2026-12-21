@@ -107,6 +107,24 @@ class Livro:
                 self.db.execute(f"ALTER TABLE lancamentos ADD COLUMN {campo} TEXT NOT NULL DEFAULT ''")
         self.db.executescript("""
             CREATE INDEX IF NOT EXISTS busca_despesa ON lancamentos(conta, natureza, transaction_date);
+            CREATE TABLE IF NOT EXISTS origens_documento (
+                chave TEXT PRIMARY KEY, conta TEXT NOT NULL, arquivo TEXT NOT NULL,
+                dia INTEGER NOT NULL, descricao TEXT NOT NULL, valor INTEGER NOT NULL
+            ) STRICT;
+            CREATE INDEX IF NOT EXISTS por_documento ON origens_documento(conta, dia);
+            CREATE TABLE IF NOT EXISTS entradas_automaticas (
+                chave TEXT PRIMARY KEY REFERENCES lancamentos(chave),
+                referencia TEXT UNIQUE NOT NULL, desfeita_em TEXT
+            ) STRICT;
+            CREATE VIEW IF NOT EXISTS lancamentos_ativos AS
+                SELECT l.* FROM lancamentos l LEFT JOIN entradas_automaticas a ON a.chave=l.chave
+                WHERE a.desfeita_em IS NULL;
+            CREATE TABLE IF NOT EXISTS regras_categoria (
+                conta TEXT NOT NULL, estabelecimento TEXT NOT NULL,
+                categoria TEXT NOT NULL CHECK (length(trim(categoria)) > 0),
+                automatica INTEGER NOT NULL DEFAULT 0 CHECK (automatica IN (0,1)),
+                PRIMARY KEY (conta, estabelecimento)
+            ) STRICT;
             CREATE TABLE IF NOT EXISTS parcelas (
                 chave TEXT PRIMARY KEY, compra TEXT NOT NULL, posicao INTEGER NOT NULL,
                 quantidade INTEGER NOT NULL, origem TEXT UNIQUE,
@@ -187,9 +205,23 @@ class Livro:
         linha = self.db.execute("SELECT chave FROM parcelas WHERE origem=?", (origem,)).fetchone()
         return linha[0] if linha else origem
 
-    def gravar_aceitos(self, linhas, created_at, *, detalhes=None, vinculos=(), envio=None):
+    def possivel_repeticao(self, origem):
+        conta, arquivo, dia, descricao, valor = origem
+        return self.db.execute("""
+            SELECT 1 FROM origens_documento WHERE conta=? AND arquivo!=?
+                AND dia BETWEEN ? AND ? AND (descricao=? OR valor=?) LIMIT 1
+        """, (conta, arquivo, dia-3, dia+3, descricao, valor)).fetchone() is not None
+
+    def gravar_aceitos(self, linhas, created_at, *, detalhes=None, vinculos=(), envio=None,
+                       origens=None):
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
+            if origens:
+                for chave, origem in origens.items():
+                    if self.possivel_repeticao(origem):
+                        raise ValueError("Outra importação foi confirmada. Reabra a prévia")
+                    self.db.execute("INSERT OR IGNORE INTO origens_documento VALUES (?,?,?,?,?,?)",
+                                    (chave, *origem))
             self._inserir(linhas, created_at, detalhes)
             for origem, chave, provisoria, dados in vinculos:
                 if self.destino(origem) != origem or self.db.execute(
@@ -228,7 +260,7 @@ class Livro:
             if not cursor.rowcount and self.obter(chave).dados != dados:
                 raise ValueError("Conflito de lançamento exige revisão")
     def obter(self, chave):
-        r = self.db.execute("SELECT * FROM lancamentos WHERE chave=?", (chave,)).fetchone()
+        r = self.db.execute("SELECT * FROM lancamentos_ativos WHERE chave=?", (chave,)).fetchone()
         if not r:
             raise KeyError(chave)
         natureza = Natureza(r["natureza"])
@@ -295,6 +327,8 @@ class Livro:
             if item.anterior is None:
                 raise ValueError("Sem vínculo ativo")
             envio = self._vinculo(chave)
+            self.db.execute("DELETE FROM origens_documento WHERE chave IN (SELECT origem FROM parcelas WHERE chave=?)",
+                            (chave,))
             self.db.execute("UPDATE parcelas SET origem=NULL WHERE chave=?", (chave,))
             self.db.execute("""
                 UPDATE lancamentos SET centavos=valor_anterior,
@@ -304,11 +338,28 @@ class Livro:
             """, (chave,))
             return self._registrar(chave, "reversao", envio, item)
 
+    def desfazer_entrada(self, interacao, referencia):
+        chave = "entrada:" + interacao
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            linha = self.db.execute("""
+                SELECT desfeita_em FROM entradas_automaticas WHERE chave=? AND referencia=?
+            """, (chave, referencia)).fetchone()
+            if linha is None:
+                raise ValueError("Referência inválida")
+            if linha["desfeita_em"] is not None:
+                return
+            item = self.obter(chave)
+            if item.anterior is not None or self.historico(chave):
+                raise ValueError("Despesa alterada após a gravação")
+            self.db.execute("UPDATE entradas_automaticas SET desfeita_em=? WHERE chave=?",
+                            (datetime.now().astimezone().isoformat(), chave))
+
     def _totais(self, mes):
         receitas = despesas = quantidade = 0
         # Uma única leitura evita misturar estados antes e depois de um lote.
         for natureza, valor in self.db.execute(
-            "SELECT natureza, centavos FROM lancamentos WHERE billing_month=?", (mes,)
+            "SELECT natureza, centavos FROM lancamentos_ativos WHERE billing_month=?", (mes,)
         ):
             if natureza == Natureza.RECEITA:
                 receitas += valor

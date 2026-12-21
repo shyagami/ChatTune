@@ -1,5 +1,7 @@
 """Revisão local. O lote assume a posse do buffer de upload em memória."""
 from dataclasses import dataclass
+from hashlib import sha256
+from avulsa import normalizar
 from datetime import date, datetime
 from html import escape
 from io import BytesIO
@@ -18,6 +20,8 @@ class Linha:
     campos: dict[str, str]
     data: date
     mes: str
+    conta: str = ""
+    arquivo: str = ""
 
 
 def linhas_ofx(original: BytesIO, conta: str, mes: str):
@@ -44,6 +48,9 @@ class Lote:
         self.livro = livro
         self.original = original
         self.aceitas = {}
+        self.colunas_sugeridas = False
+        self.origens = {}
+        self.detalhes = {}
         self.opcoes = {}
         self.pendentes = set()
         self.resumos = []
@@ -66,12 +73,28 @@ class Lote:
             if not linha.chave or linha.chave in vistas:
                 raise ValueError("Identificação ausente ou repetida no lote")
             vistas.add(linha.chave)
+            if linha.campos.get("colunas") == "sugeridas":
+                self.colunas_sugeridas = True
             resultado = interpretar(formato, linha.campos, linha.data, linha.mes)
+            if linha.conta and isinstance(resultado, Dados):
+                nome = linha.campos["descricao"]
+                digest = sha256(normalizar(nome).encode()).hexdigest()
+                origem = (linha.conta, linha.arquivo, linha.data.toordinal(), digest,
+                          int(linha.campos["valor"].replace(".", "")))
+                anterior = livro.db.execute("SELECT descricao FROM origens_documento WHERE chave=?",
+                                            (linha.chave,)).fetchone()
+                if anterior and anterior[0] != digest:
+                    resultado = Revisao("Identificador repetido com descrição diferente")
+                elif not anterior and livro.possivel_repeticao(origem):
+                    resultado = Revisao("Possível duplicidade com outro documento desta conta")
             if isinstance(resultado, Dados):
                 try:
                     existente = livro.obter(livro.destino(linha.chave))
                 except KeyError:
                     self.aceitas[linha.chave] = resultado
+                    if linha.conta:
+                        self.origens[linha.chave] = origem
+                        self.detalhes[linha.chave] = ("", nome)
                     if resultado.natureza == Natureza.DESPESA:
                         mes = resultado.billing_month
                         if mes not in por_mes:
@@ -92,6 +115,11 @@ class Lote:
             if isinstance(resultado, Revisao):
                 self.pendentes.add(str(indice))
                 resumo = f"Revisão necessária — {resultado.motivo}"
+            if linha.conta:
+                resumo = f"{linha.data:%d/%m/%Y} · {linha.campos['descricao']} · {linha.campos['valor']} · {resumo}"
+            if linha.campos.get("sugestao"):
+                sugestao = linha.campos["sugestao"].replace("_", " ")
+                resumo += f" · Sugestão da IA local — {sugestao}"
             if avancar:
                 avancar(indice, linha, resultado, resumo)
             self.resumos.append(f"Linha {indice} — {resumo}")
@@ -101,6 +129,8 @@ class Lote:
     def _descartar(self):
         self.original.close()
         self.aceitas.clear()
+        self.origens.clear()
+        self.detalhes.clear()
         self.opcoes.clear()
         self.pendentes.clear()
         self.resumos.clear()
@@ -148,12 +178,14 @@ class Lote:
         return (f'<form method="post">{painel}{controles}'
                 f'<button>Confirmar linhas aceitas ({len(self.aceitas)})</button></form>')
 
-    def confirmar(self, excluir: list[str], criado: datetime, *, livro=None, escolhas=None):
+    def confirmar(self, excluir: list[str], criado: datetime, *, livro=None, escolhas=None, conferiu_colunas=False):
         """Recebe os valores do campo excluir do formulário da prévia."""
         with self._lock:
             self._validar()
             if self.confirmado:
                 return
+            if self.colunas_sugeridas and conferiu_colunas is not True:
+                raise ValueError("Confira as colunas sugeridas antes de gravar")
             if set(excluir) != self.pendentes:
                 raise ValueError("Revise as pendências e marque as linhas a deixar de fora")
             escolhas = dict(escolhas or {})
@@ -172,7 +204,8 @@ class Lote:
             if escolhas:
                 raise ValueError("Opção desconhecida")
             (livro or self.livro).gravar_aceitos(linhas.items(), criado, vinculos=vinculos,
-                                                envio=self.envio)
+                                                envio=self.envio, origens=self.origens,
+                                                detalhes=self.detalhes or None)
             self._descartar()
             self.confirmado = True
 

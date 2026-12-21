@@ -69,6 +69,42 @@ function revisarEntrada(p){
     input.type=k==="data"?"date":k==="valorCentavos"?"number":"text";
     input.value=tem(p.sugestoes,k)?String(p.sugestoes[k]):"";
   });
+  function lerCampos(){
+    var dados={};
+    Object.keys(campos).forEach(function(k){
+      var v=campos[k].value.trim();
+      if(v) dados[k]=k==="valorCentavos"?Number(v):v;
+    });
+    return dados;
+  }
+  texto("Consultar categoria e possíveis duplicidades","button").onclick=function(){
+    var dados=lerCampos();
+    if(!dados.descricao||dados.contaOuCartaoId!=="pix-local"||!valido("Sugestoes",dados)){
+      travar("Confira a descrição e a conta pix-local.");
+      return;
+    }
+    if(dados.categoriaId===p.categoriaRegra) delete dados.categoriaId;
+    decidir({decisao:"consultar",correcoes:dados});
+  };
+  texto(p.categoriaRegra?"Regra atual para "+p.sugestoes.descricao+" · "+p.categoriaRegra:
+    "Você pode lembrar a categoria para este estabelecimento nesta conta.");
+  texto("Próximas despesas");
+  var regra=texto("","select");
+  regra.name="regra";
+  regra.setAttribute("aria-label","Próximas despesas");
+  function opcao(valor,nome){
+    var item=document.createElement("option");
+    item.textContent=nome;
+    item.value=valor;
+    regra.appendChild(item);
+  }
+  opcao("manter","Aplicar somente a esta despesa");
+  opcao("atualizar","Lembrar categoria e sempre revisar");
+  opcao("automatizar","Gravar automaticamente entradas Pix explícitas com esta categoria");
+  if(p.regraAutomatica) texto("A gravação automática está ativa para este estabelecimento.");
+  if(p.categoriaRegra) opcao("desativar","Desativar regra");
+  regra.value="manter";
+  texto("A escolha vale ao confirmar uma nova compra. Despesas anteriores permanecem iguais.");
   function decidir(pedido){
     if(a!==atual||ocupado) return;
     pedido.versao=p.versao||0;
@@ -86,7 +122,17 @@ function revisarEntrada(p){
         return;
       }
       if(x.status===200){
-        try{if(encerrada(JSON.parse(x.responseText)))return;}catch(e){}
+        try{
+          var resposta=JSON.parse(x.responseText);
+          if(encerrada(resposta))return;
+          if(pedido.decisao==="consultar"){
+            conferir(resposta.componente);
+            a.resultado=resposta.componente;
+            mostrar(a.resultado);
+            travar(a.resultado.props.categoriaRegra?"Categoria encontrada. Confira a sugestão.":"Nenhuma regra encontrada.");
+            return;
+          }
+        }catch(e){}
       }
       consultar();
     };
@@ -100,19 +146,43 @@ function revisarEntrada(p){
     };
   });
   texto("Confirmar nova compra","button").onclick=function(){
-    var dados={};
-    Object.keys(campos).forEach(function(k){
-      var v=campos[k].value.trim();
-      if(k==="categoriaId"&&!v&&!tem(p.sugestoes,k))return;
-      dados[k]=k==="valorCentavos"?Number(v):v;
-    });
-    if(!valido("Sugestoes",dados)||!dados.valorCentavos||dados.contaOuCartaoId!=="pix-local"){
+    var dados=lerCampos();
+    if(!dados.categoriaId&&(regra.value==="atualizar"||regra.value==="automatizar"||p.sugestoes.categoriaId)){
+      travar("Informe a categoria desta despesa.");
+      return;
+    }
+    if(!valido("Sugestoes",dados)||!dados.descricao||!dados.data||!dados.valorCentavos||dados.contaOuCartaoId!=="pix-local"){
       travar("Informe descrição, data, valor positivo em centavos e conta pix-local.");
       return;
     }
-    decidir({decisao:"nova",correcoes:dados});
+    decidir({decisao:"nova",correcoes:dados,regra:regra.value});
   };
   texto("Descartar revisão","button").onclick=function(){decidir({decisao:"fechar"});};
+}
+function mostrarGravacao(p){
+  var a=atual;
+  texto(p.mensagem);
+  var botao=texto("Desfazer","button");
+  botao.onclick=function(){
+    if(a!==atual||botao.disabled)return;
+    botao.disabled=true;
+    travar("Desfazendo despesa…");
+    var x=new XMLHttpRequest();
+    x.open("POST","/desfazer/"+a.id);
+    x.setRequestHeader("X-ChatTune","1");
+    x.onloadend=function(){
+      if(a!==atual)return;
+      if(x.status===409){
+        travar("Não foi possível desfazer. Confira se a despesa foi alterada.");
+        return;
+      }
+      if(x.status===200){
+        try{if(encerrada(JSON.parse(x.responseText)))return;}catch(e){}
+      }
+      consultar();
+    };
+    x.send(JSON.stringify({referenciaDesfazer:p.referenciaDesfazer}));
+  };
 }
 function mostrar(c) {
   var p=c.props;
@@ -137,7 +207,18 @@ function mostrar(c) {
       }
     });
     el("confirmar").hidden=!atual.revisao;
-    el("confirmar").disabled=!atual.revisao || pendente || !!p.requerConfirmacaoCompetencia;
+    atual.conferirColunas=!!p.conferirColunas;
+    if(atual.revisao && atual.conferirColunas){
+      texto("A IA local identificou as colunas deste arquivo. Compare datas, descrições e valores com o original.");
+      texto(atual.conferiu?"Rever colunas":"Conferi as colunas","button").onclick=function(){
+        atual.conferiu=!atual.conferiu;
+        mostrar(c);
+      };
+    }
+    el("confirmar").disabled=!atual.revisao || pendente || !!p.requerConfirmacaoCompetencia ||
+      (atual.conferirColunas && !atual.conferiu);
+  } else if(c.nome==="SilentToast"){
+    mostrarGravacao(p);
   } else if(c.nome==="TransactionConfirmCard") {
     revisarEntrada(p);
   } else if(c.nome==="MonthlyReportCard"){
@@ -152,7 +233,7 @@ function falha(e){
   travar(e.codigo+" · "+e.mensagem+" · Referência "+e.referenciaRastreio);
 }
 function conferir(c){
-  if(!valido("componente",c) || (atual.lote && (c.nome!=="BatchReviewDrawer" || c.props.loteId!==atual.id))
+  if(!valido("componente",c) || (atual.lote && c.nome!=="GuardrailGateModal" && (c.nome!=="BatchReviewDrawer" || c.props.loteId!==atual.id))
      || (!atual.lote && c.nome==="BatchReviewDrawer")
      || (c.nome==="TransactionConfirmCard" && c.props.interacaoId!==atual.id)) throw Error();
 }
@@ -201,20 +282,26 @@ function receber(t,v){
   if(t==="componente"){conferir(v);atual.resultado=v;}
   if(t==="fim"){
     if(!atual.resultado) throw Error();
-    atual.revisao=atual.rota==="lote";
+    atual.revisao=atual.rota==="lote" && atual.resultado.nome==="BatchReviewDrawer";
     travar(atual.revisao?"Revise o lote":atual.resultado.nome==="TransactionConfirmCard"?"Revise a despesa":"Concluído");
     mostrar(atual.resultado);
     return true;
   }
   return false;
 }
-function enviar(rota,corpo,id){
+function enviar(rota,corpo,id,mapa){
   var a=atual={rota:rota,id:id,lote:rota==="lote"||rota==="confirmar",revisao:false,
                linhas:Object.create(null),fora:Object.create(null)};
   travar("Preparando envio…");
   if(rota!=="confirmar") el("painel").hidden=true;
   var x=new XMLHttpRequest(), pos=0, encerrado=false;
   x.open("POST","/"+rota+"/"+id);
+  if(rota==="lote" && el("documento").value){
+    if(mapa)x.setRequestHeader("X-Layout",JSON.stringify(mapa));
+    x.setRequestHeader("X-Documento",el("documento").value);
+    x.setRequestHeader("X-Origem",encodeURIComponent(el("origem").value.trim()));
+    x.setRequestHeader("X-Competencia",el("competencia").value);
+  }
   x.setRequestHeader("X-ChatTune","1");
   function ler(){
     if(a!==atual||encerrado) return;
@@ -237,21 +324,69 @@ function enviar(rota,corpo,id){
   };
   x.send(corpo);
 }
+function analisarLayout(arquivo,id){
+  var a=atual={id:id,revisao:false};
+  travar("Interpretando o cabeçalho com o modelo local…");
+  el("painel").hidden=true;
+  var x=new XMLHttpRequest();
+  x.open("POST","/layout");
+  x.timeout=75000;
+  x.setRequestHeader("X-ChatTune","1");
+  var controles=["documento","origem","competencia","arquivo","usarLLM"];
+  function bloquear(v){controles.forEach(function(k){el(k).disabled=v;});}
+  bloquear(true);
+  x.onloadend=function(){
+    bloquear(false);
+    if(a!==atual)return;
+    try{
+      var r=JSON.parse(x.responseText);
+      if(x.status===200 && r && ["data","descricao","valor"].every(function(k){return valido("inteiro",r[k]);})){
+        enviar("lote",arquivo,id,r);
+        return;
+      }
+      if(valido("texto",r.erro)){travar(r.erro);return;}
+    }catch(e){}
+    travar("Análise indisponível. Confira o modelo local ou use o leitor normal.");
+  };
+  x.send(arquivo);
+}
 function iniciar(schema){
   tipos=schema;
+  el("registrarPix").disabled=false;
+  el("rapida").onsubmit=function(e){
+    e.preventDefault();
+    var entrada=el("textoPix"), valor=entrada.value.trim();
+    if(!valor)return;
+    entrada.value="";
+    enviar("entrada",JSON.stringify({texto:valor}),crypto.randomUUID().replace(/-/g,""));
+  };
   el("avulsa").disabled=false;
   el("avulsa").onclick=function(){
     enviar("entrada",JSON.stringify({contaOuCartaoId:"pix-local"}),crypto.randomUUID().replace(/-/g,""));
+  };
+  el("documento").onchange=function(){
+    el("mesDocumento").hidden=this.value!=="fatura";
   };
   el("arquivo").onchange=function(){
     if(!this.files.length) return;
     var arquivo=this.files[0];
     this.value="";
-    enviar("lote",arquivo,crypto.randomUUID().replace(/-/g,""));
+    if(el("documento").value && (!el("origem").value.trim() ||
+        (el("documento").value==="fatura" && !el("competencia").value))){
+      travar("Informe o apelido e, para faturas, a competência. Depois selecione o arquivo.");
+      return;
+    }
+    var id=crypto.randomUUID().replace(/-/g,"");
+    if(el("usarLLM").checked)analisarLayout(arquivo,id);
+    else enviar("lote",arquivo,id);
   };
   el("tentar").onclick=consultar;
   el("confirmar").onclick=function(){
-    if(atual.revisao&&!this.disabled) enviar("confirmar",JSON.stringify(Object.keys(atual.fora)),atual.id);
+    if(atual.revisao&&!this.disabled){
+      var excluir=Object.keys(atual.fora);
+      var pedido=atual.conferirColunas?{conferiuColunas:atual.conferiu,excluir:excluir}:excluir;
+      enviar("confirmar",JSON.stringify(pedido),atual.id);
+    }
   };
 }
 if(typeof window!=="undefined"){

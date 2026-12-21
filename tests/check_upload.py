@@ -24,12 +24,12 @@ function iniciarTeste(schema){
       setAttribute:function(k,v){this[k]=v;},
       appendChild:function(p){filhos.push(p);}
     });},
-    createElement:function(){return {};}
+    createElement:function(){return {setAttribute:function(k,v){this[k]=v;},appendChild:function(o){filhos.push(o);}};}
   };
   document=documentMock;
   XMLHttpRequest=function(){
     this.open=function(m,url){this.metodo=m;this.url=url;};
-    this.setRequestHeader=function(){};
+    this.headers={};this.setRequestHeader=function(k,v){this.headers[k]=v;};
     this.getResponseHeader=function(){return "text/event-stream";};
     this.send=function(body){this.body=body;pedidos.push(this);};
   };
@@ -55,10 +55,16 @@ function iniciarTeste(schema){
   card.props.faltantes=["outro"];
   ok(!valido("componente",card),"enum");
   crypto={randomUUID:function(){return "b";}};
+  el("documento").value="fatura";
+  el("origem").value="Meu cartão";
+  el("competencia").value="2026-11";
   el("arquivo").files=["fatura.csv"];
   el("arquivo").value="fatura.csv";
   el("arquivo").onchange();
   ok(el("arquivo").value==="" && /Preparando/.test(el("estado").textContent),"upload");
+  var h=pedidos[pedidos.length-1].headers;
+  ok(h["X-Documento"]==="fatura" && h["X-Competencia"]==="2026-11" &&
+     decodeURIComponent(h["X-Origem"])==="Meu cartão","origem do lote");
   var linha={linhaId:"1",resumo:"<teste>",estado:"pendente"};
   resposta(evento("linha",{loteId:"b",linha:linha})+evento("componente",{nome:"Outro",props:{}}));
   ok(filhos[filhos.length-1].textContent==="<teste>" && el("confirmar").disabled,"preservação");
@@ -110,6 +116,45 @@ function iniciarTeste(schema){
   escolha=JSON.parse(pedidos[antes].body);
   ok(escolha.decisao==="nova" && escolha.correcoes.valorCentavos===100 && pedidos.length===antes+1,"nova compra");
   resposta(JSON.stringify({estado:"encerrado",mensagem:"Gravada."}));
+  abrirEntrada();
+  buscar("textContent","Consultar categoria e possíveis duplicidades").onclick();
+  ok(JSON.parse(pedidos[pedidos.length-1].body).decisao==="consultar","consulta");
+  card.props.categoriaRegra=card.props.sugestoes.categoriaId="Outros";
+  card.props.versao=1;
+  resposta(JSON.stringify({estado:"concluido",componente:card}));
+  ok(buscar("name","categoriaId").value==="Outros" && buscar("name","regra").value==="manter","regra sugerida");
+  ok(buscar("textContent","Desativar regra").value==="desativar","desativação");
+  buscar("name","data").value="2026-06-24";
+  buscar("name","categoriaId").value="Saúde";
+  buscar("name","regra").value="atualizar";
+  buscar("textContent","Confirmar nova compra").onclick();
+  escolha=JSON.parse(pedidos[pedidos.length-1].body);
+  ok(escolha.regra==="atualizar" && escolha.correcoes.categoriaId==="Saúde" && escolha.versao===1,"correção futura");
+  resposta(JSON.stringify({estado:"encerrado",mensagem:"Gravada."}));
+  el("textoPix").value="Padaria Sol | 45,90 | 24/06/2026 | Pix";
+  el("rapida").onsubmit({preventDefault:function(){}});
+  var pedidoPix=pedidos[pedidos.length-1];
+  ok(JSON.parse(pedidoPix.body).texto.indexOf("Padaria Sol")===0,"texto explícito");
+  resposta(evento("componente",{nome:"SilentToast",props:{mensagem:"Gravada",referenciaDesfazer:"ref"}})+evento("fim",{}));
+  var desfazer=buscar("textContent","Desfazer"), n=pedidos.length;
+  desfazer.onclick();desfazer.onclick();
+  ok(pedidos.length===n+1 && pedidos[n].url==="/desfazer/b" && JSON.parse(pedidos[n].body).referenciaDesfazer==="ref","desfazer único");
+  resposta(JSON.stringify({estado:"encerrado",mensagem:"Despesa desfeita."}));
+  ok(el("painel").hidden && /desfeita/.test(el("estado").textContent),"retorno após desfazer");
+  analisarLayout("arquivo","loteIA");
+  ok(el("arquivo").disabled && pedidos[pedidos.length-1].url==="/layout","prévia local");
+  resposta(JSON.stringify({data:2,descricao:1,valor:0}));
+  var envioIA=pedidos[pedidos.length-1];
+  ok(!el("arquivo").disabled && envioIA.url==="/lote/loteIA" &&
+     JSON.parse(envioIA.headers["X-Layout"]).data===2,"mapa de colunas recebido");
+  var loteIA={nome:"BatchReviewDrawer",props:{loteId:"loteIA",quantidadeConfirmadas:0,
+    linhas:[{linhaId:"1",resumo:"Loja",estado:"resolvida"}],conferirColunas:true}};
+  resposta(evento("componente",loteIA)+evento("fim",{}));
+  ok(el("confirmar").disabled,"aguarda conferência das colunas");
+  buscar("textContent","Conferi as colunas").onclick();
+  ok(!el("confirmar").disabled,"confirmação após conferência");
+  el("confirmar").onclick();
+  ok(JSON.parse(pedidos[pedidos.length-1].body).conferiuColunas===true,"conferência enviada");
   capturas.forEach(function(c){
     enviar(c.rota,"",c.id);
     var x=pedidos[pedidos.length-1];

@@ -24,6 +24,7 @@ from sse import HTTP, Servidor, fatura
 from contrato import evento
 from competencia import Livro
 
+EXPLICITA = {"texto": "Padaria Sol | 45,90 | 24/06/2026 | Pix"}
 ENTRADA = dict(descricao="Padaria Sol", valorCentavos=4590, data="2026-06-24", contaOuCartaoId="pix-local")
 CSV = "cartao,id,data,competencia,descricao,valor\n" + "".join(
     f"teste,id{i},2026-06-24,2026-06,{'Estorno' if i==39 else 'Compra'},1.00\n" for i in range(40))
@@ -52,8 +53,9 @@ class Real(unittest.TestCase):
     def setUp(self):
         pasta = self.enterContext(TemporaryDirectory(dir=ROOT))
         self.banco = Path(pasta)/"teste.db"
-        with Livro(self.banco):
-            pass
+        with Livro(self.banco) as livro, livro.db:
+            livro.db.execute("""INSERT INTO regras_categoria VALUES
+                              ('pix-local','padaria sol','Alimentação',1)""")
         self.s = Servidor(self.banco, handler=Falhas)
         self.s.modo = ""
         self.fila = Queue()
@@ -62,10 +64,10 @@ class Real(unittest.TestCase):
         Thread(target=self.s.serve_forever, args=(.01,), daemon=True).start()
         self.addCleanup(self.s.shutdown)
 
-    def http(self, metodo, path, body=None):
+    def http(self, metodo, path, body=None, headers=None):
         c = HTTPConnection(*self.s.server_address, timeout=10)
         try:
-            c.request(metodo, path, body, {"X-ChatTune":"1"})
+            c.request(metodo, path, body, {"X-ChatTune":"1", **(headers or {})})
             r = c.getresponse()
             return r.status, r.getheader("Content-Type"), r.read().decode()
         finally:
@@ -107,9 +109,9 @@ class Real(unittest.TestCase):
             ("entrada", dict(ENTRADA,valorCentavos=0), "", "GuardrailGateModal"),
             ("relatorio", {"competencia":"2026-06"}, "", "MonthlyReportCard"),
             ("lote", CSV, "", "BatchReviewDrawer"),
-            ("entrada", ENTRADA, "", "SilentToast"),
+            ("entrada", EXPLICITA, "", "SilentToast"),
             ("lote", CSV, "invalido", "BatchReviewDrawer"),
-            ("entrada", ENTRADA, "queda", "TransactionConfirmCard"),
+            ("entrada", EXPLICITA, "queda", "TransactionConfirmCard"),
         ]:
             self.post(rota, corpo, modo)
             if modo == "queda":
@@ -126,7 +128,7 @@ class Real(unittest.TestCase):
             inicio = Barrier(len(ids), timeout=5)
             def enviar(ident):
                 inicio.wait()
-                status, _, raw = self.http("POST", "/entrada/"+ident, json.dumps(ENTRADA))
+                status, _, raw = self.http("POST", "/entrada/"+ident, json.dumps(EXPLICITA))
                 self.assertEqual(status, 200)
                 return raw
             with ThreadPoolExecutor(max_workers=len(ids)) as pool:
@@ -157,9 +159,11 @@ class Real(unittest.TestCase):
 
         self.post("entrada", {"contaOuCartaoId":"pix-local"})
         self.assertEqual(decidir(decisao="nova"), 422)
-        self.assertEqual(decidir(decisao="nova", correcoes=ENTRADA), 200)
+        self.assertEqual(decidir(decisao="nova", correcoes=ENTRADA), 409)
+        self.assertEqual(self.estado()["componente"]["props"]["categoriaRegra"], "Alimentação")
+        self.assertEqual(decidir(decisao="nova", correcoes=ENTRADA, versao=1), 200)
         chave = "entrada:" + self.id
-        self.assertEqual(decidir(decisao="nova", correcoes=ENTRADA), 200)
+        self.assertEqual(decidir(decisao="nova", correcoes=ENTRADA, versao=1), 200)
         self.assertEqual(self.quantidade(), 1)
 
         card = self.post("entrada", ENTRADA)[-2][1]
@@ -172,7 +176,7 @@ class Real(unittest.TestCase):
         self.assertEqual(self.quantidade(), 2)
 
     def test_revisao_atualizada_e_concorrencia(self):
-        self.post("entrada", ENTRADA)
+        self.post("entrada", EXPLICITA)
         self.post("entrada", {"contaOuCartaoId":"pix-local"})
         rota = "/decidir/" + self.id
         pedido = json.dumps(dict(decisao="nova", correcoes=ENTRADA))
@@ -193,12 +197,91 @@ class Real(unittest.TestCase):
         self.assertEqual(self.quantidade(), 2)
         self.assertEqual(self.http("POST", rota, pedido)[0], 409)
 
+    def test_regra_futura(self):
+        def decidir(**pedido):
+            status, _, corpo = self.http("POST", "/decidir/"+self.id, json.dumps(pedido))
+            self.assertEqual(status, 200)
+            return json.loads(corpo)
+
+        dados = dict(ENTRADA, descricao="Loja Central")
+        self.post("entrada", dados)
+        anterior = "entrada:" + self.id
+        pedido = dict(decisao="nova", regra="atualizar", correcoes={"categoriaId":"Outros"})
+        recibo = decidir(**pedido)
+        self.assertEqual(decidir(**pedido), recibo)
+        self.post("entrada", {"contaOuCartaoId":"pix-local"})
+        consulta = decidir(decisao="consultar", correcoes=dict(dados, data="2026-07-01"))
+        self.assertEqual(consulta["componente"]["props"]["categoriaRegra"], "Outros")
+        self.assertEqual(self.quantidade(), 1)
+        decidir(decisao="nova", versao=1, regra="atualizar", correcoes={"categoriaId":"Saúde"})
+        dados["data"] = "2026-07-10"
+        cartao = self.post("entrada", dados)[-2][1]
+        self.assertEqual(cartao["props"]["sugestoes"]["categoriaId"], "Saúde")
+        decidir(decisao="nova", regra="desativar", correcoes={"categoriaId":"Outros"})
+        futuro = self.post("entrada", dict(dados, data="2026-07-20"))[-2][1]
+        self.assertNotIn("categoriaRegra", futuro["props"])
+        with Livro(self.banco) as livro:
+            self.assertEqual(livro.obter(anterior).categoria, "Outros")
+        self.assertEqual(self.quantidade(), 3)
+
+    def test_elegibilidade(self):
+        for entrada in (ENTRADA, {"texto":"Padaria Sol | 45,90 ou 50,00 | 24/06/2026 | Pix"},
+                        {"texto":"Padaria Sol | 45,90 | 24/06/2026 | "},
+                        {"texto":"Padaria Sol | 45,90 | 31/02/2026 | Pix"},
+                        {"texto":"Loja | 45,90 | 24/06/2026 | Pix"}):
+            self.assertEqual(self.post("entrada", entrada)[-2][1]["nome"], "TransactionConfirmCard")
+        self.assertEqual(self.quantidade(), 0)
+        with Livro(self.banco) as livro, livro.db:
+            livro.db.execute("UPDATE regras_categoria SET automatica=0")
+        self.assertEqual(self.post("entrada", EXPLICITA)[-2][1]["nome"], "TransactionConfirmCard")
+        self.assertEqual(self.quantidade(), 0)
+
+    def test_ativar_e_desfazer(self):
+        self.post("entrada", dict(ENTRADA, descricao="Loja Central"))
+        pedido = dict(decisao="nova", regra="automatizar", correcoes={"categoriaId":"Outros"})
+        self.assertEqual(self.http("POST", "/decidir/"+self.id, json.dumps(pedido))[0], 200)
+        entrada = {"texto":"Loja Central | R$ 1.000.000,01 | 30/06/2026 | Pix"}
+        c = self.post("entrada", entrada)[-2][1]
+        self.assertEqual(c["nome"], "SilentToast")
+        ident = self.id
+        referencia = json.dumps(dict(referenciaDesfazer=c["props"]["referenciaDesfazer"]))
+        self.assertEqual(self.post("entrada", entrada, ident=ident)[-2][1], c)
+        self.assertEqual(self.post("entrada", entrada)[-2][1]["nome"], "TransactionConfirmCard")
+        self.assertEqual(self.http("POST", "/desfazer/"+self.id, referencia)[0], 409)
+        def total():
+            return self.post("relatorio", {"competencia":"2026-06"})[-2][1]["props"]["despesasCentavos"]
+        self.assertEqual(total(), 100004591)
+        for _ in range(2):
+            status, _, corpo = self.http("POST", "/desfazer/"+ident, referencia)
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(corpo)["estado"], "encerrado")
+            self.assertEqual(total(), 4590)
+        self.assertEqual(self.post("entrada", entrada)[-2][1]["nome"], "SilentToast")
+
+    def test_colunas_sugeridas(self):
+        ident = token_hex(16)
+        raw = b"Merchant name BR,Posted date local,Transaction amount BRL,Running balance\nLoja,2026-06-12,-19.90,400.00\n"
+        status, _, corpo = self.http("POST","/lote/"+ident,raw,
+                                     {"X-Documento":"extrato","X-Origem":"Conta"})
+        self.assertEqual(status,200)
+        self.assertIn("event: fim",corpo)
+        self.fila.get(timeout=3)
+        self.id = ident
+        props = self.estado()["componente"]["props"]
+        self.assertTrue(props["conferirColunas"])
+        self.assertEqual(props["linhas"][0]["valorCentavos"],1990)
+        with self.assertLogs("chattune.sse"):
+            self.assertEqual(self.post("confirmar",[],ident=ident)[-1][0],"erro")
+        self.assertEqual(self.quantidade(),0)
+        self.post("confirmar",{"conferiuColunas":True,"excluir":[]},ident=ident)
+        self.assertEqual(self.quantidade(),1)
+
     def test_fluxos(self):
         for rota, dados, nome in [
             ("entrada",{}, "TransactionConfirmCard"),
             ("entrada",dict(ENTRADA,valorCentavos=0),"GuardrailGateModal"),
             ("relatorio",dict(competencia="2026-06"),"MonthlyReportCard"),
-            ("lote",CSV,"BatchReviewDrawer"),("entrada",ENTRADA,"SilentToast")]:
+            ("lote",CSV,"BatchReviewDrawer"),("entrada",EXPLICITA,"SilentToast")]:
             c=self.post(rota,dados)[-2][1]
             self.assertEqual(c["nome"],nome)
             self.assertNotIn("draft_id",c["props"])
@@ -207,7 +290,7 @@ class Real(unittest.TestCase):
         self.assertGreater(self.medida["completa"],200)
 
     def test_quedas(self):
-        self.assertEqual(self.post("entrada",ENTRADA,"queda"),[])
+        self.assertEqual(self.post("entrada",EXPLICITA,"queda"),[])
         self.assertEqual(self.estado()["componente"]["nome"],"SilentToast")
         self.assertEqual(self.quantidade(),1)
         self.fila.get(timeout=3)
@@ -310,8 +393,11 @@ class Real(unittest.TestCase):
             for i in range(105):
                 if rota == "entrada":
                     from datetime import date, timedelta
-                    dados = dict(ENTRADA, data=(date(2024,1,1)+timedelta(days=4*i)).isoformat())
-                self.post(rota,dados)
+                    dia = date(2024,1,1)+timedelta(days=4*i)
+                    dados = {"texto": f"Padaria Sol | 45,90 | {dia:%d/%m/%Y} | Pix"}
+                eventos = self.post(rota,dados)
+                if rota == "entrada":
+                    self.assertEqual(eventos[-2][1]["nome"], "SilentToast")
                 m=self.medida
                 if rota=="lote":
                     self.assertEqual(len(m["avancos"]),40)

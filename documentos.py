@@ -116,3 +116,51 @@ def processar(texto, confiavel, comerciais, categorias, transporte):
     except (HTTPException, OSError, ValueError, KeyError, TypeError):
         return Revisao("Categoria não validada")
     return Proposta(dia, centavos, nome, sugestao)
+
+
+def llm_externo(*, host, modelo, chave, comerciais, opcoes):
+    """Transporte opcional D04 para um serviço HTTPS compatível com chat/completions.
+
+    Host, credencial, nomes verificados e opções vêm da configuração do servidor.
+    Nenhum desses parâmetros pode ser escolhido pelo documento ou navegador.
+    """
+    if (not re.fullmatch(r"[a-zA-Z0-9.-]+", host) or not chave or not modelo
+            or not opcoes or isinstance(opcoes, str) or isinstance(comerciais, str)):
+        raise ValueError("Configuração externa incompleta")
+    permitidos = frozenset(comerciais)
+    categorias = tuple(opcoes)
+    if not all(isinstance(c, str) and re.fullmatch(r"[\w -]{1,60}", c) for c in categorias):
+        raise ValueError("Categorias inválidas")
+
+    def sugerir(corpo):
+        item = json.loads(corpo)
+        if (not isinstance(item, dict) or set(item) != {"descricao"}
+                or not isinstance(item["descricao"], str)
+                or item["descricao"] not in permitidos or len(item["descricao"]) > 80
+                or not re.fullmatch(r"[^\W\d_]+(?: [^\W\d_]+)*", item["descricao"])):
+            raise ValueError("Descrição não autorizada")
+        instrucao = ('Retorne apenas JSON {"categoria":"..."} com a categoria do comércio. '
+                     'Se incerto, use null. Opções: ' + json.dumps(categorias, ensure_ascii=False))
+        pedido = dict(model=modelo, messages=[
+            dict(role="system", content=instrucao),
+            dict(role="user", content=json.dumps(item, ensure_ascii=False))],
+            response_format={"type":"json_object"})
+        conexao = HTTPSConnection(host, timeout=10)
+        try:
+            conexao.request("POST", "/v1/chat/completions", json.dumps(pedido).encode(),
+                            {"Content-Type":"application/json", "Authorization":"Bearer " + chave})
+            resposta = conexao.getresponse()
+            if resposta.status != 200:
+                raise ValueError("Modelo externo indisponível")
+            resultado = json.loads(resposta.read(16384))
+            escolhas = resultado["choices"]
+            if not isinstance(escolhas,list) or len(escolhas)!=1:
+                raise ValueError("Resposta ambígua")
+            proposta = json.loads(escolhas[0]["message"]["content"])
+            if (not isinstance(proposta, dict) or set(proposta) != {"categoria"}
+                    or proposta["categoria"] not in categorias):
+                raise ValueError("Resposta inválida")
+            return proposta["categoria"]
+        finally:
+            conexao.close()
+    return sugerir

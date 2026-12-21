@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ChatTune — Documento financeiro local v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["versao", "tipo", "moeda", "arquivoId", "contaId", "resumoFatura", "movimentos"],
+  "properties": {
+    "versao": {"const": "1.0"},
+    "tipo": {"enum": ["fatura", "extrato"]},
+    "moeda": {"const": "BRL"},
+    "arquivoId": {"$ref": "#/$defs/hash"},
+    "contaId": {"$ref": "#/$defs/hash"},
+    "resumoFatura": {
+      "type": ["object", "null"], "additionalProperties": false,
+      "required": ["anteriorCentavos", "totalPagarCentavos"],
+      "properties": {
+        "anteriorCentavos": {"type": "integer"},
+        "totalPagarCentavos": {"type": "integer"}
+      }
+    },
+    "movimentos": {
+      "type": "array", "minItems": 1, "maxItems": 5000,
+      "items": {"$ref": "#/$defs/movimento"}
+    }
+  },
+  "$defs": {
+    "hash": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+    "movimento": {
+      "type": "object", "additionalProperties": false,
+      "required": ["ordem", "id", "data", "competencia", "descricao", "valorCentavos", "naturezaOrigem", "naturezaSugerida", "extracao", "parcela"],
+      "properties": {
+        "ordem": {"type": "integer", "minimum": 1, "maximum": 5000},
+        "id": {"$ref": "#/$defs/hash"},
+        "data": {"type": "string", "format": "date"},
+        "competencia": {"type": "string", "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$"},
+        "descricao": {"type": "string", "maxLength": 4096},
+        "valorCentavos": {
+          "description": "Saídas e compras negativas. Entradas e créditos positivos.",
+          "type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991
+        },
+        "naturezaOrigem": {"enum": [null, "despesa", "receita", "transferencia", "tarifa", "revisar"]},
+        "naturezaSugerida": {"enum": [null, "despesa", "receita", "transferencia", "tarifa", "pagamento_fatura", "estorno"]},
+        "parcela": {
+          "type": ["object", "null"], "additionalProperties": false,
+          "required": ["posicao", "quantidade"],
+          "properties": {
+            "posicao": {"type": "integer", "minimum": 1},
+            "quantidade": {"type": "integer", "minimum": 1}
+          }
+        },
+        "extracao": {"enum": ["leitor", "colunas_sugeridas", "llm_local"]}
+      }
+    }
+  }
+}

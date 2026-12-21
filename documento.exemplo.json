@@ -1,0 +1,37 @@
+{
+  "versao": "1.0",
+  "tipo": "fatura",
+  "moeda": "BRL",
+  "contaId": "a9d5f14b6047a880d658092a93ccaa0630c0ee6c4122e381bcf6a5968d2c4eab",
+  "arquivoId": "cf3073288b9a9f75897b94ea7adfb7fd727baf5bd0465a8b0f19cdf0a398df4f",
+  "resumoFatura": null,
+  "movimentos": [
+    {
+      "ordem": 1,
+      "id": "dee40e99ce3a366d7f79f08f64435daae53c5796f1a1168169e5276adbe80b49",
+      "data": "2026-10-29",
+      "competencia": "2026-11",
+      "descricao": "Loja Exemplo - Parcela 2/4",
+      "valorCentavos": -15020,
+      "naturezaOrigem": null,
+      "parcela": {
+        "posicao": 2,
+        "quantidade": 4
+      },
+      "extracao": "leitor",
+      "naturezaSugerida": null
+    },
+    {
+      "ordem": 2,
+      "id": "de98ed469eaba4217b8292ccb6a7242d7d446450ea5e47f12ade1eded01eb863",
+      "data": "2026-10-30",
+      "competencia": "2026-11",
+      "descricao": "Pagamento da fatura",
+      "valorCentavos": 10000,
+      "naturezaOrigem": null,
+      "parcela": null,
+      "extracao": "leitor",
+      "naturezaSugerida": "pagamento_fatura"
+    }
+  ]
+}

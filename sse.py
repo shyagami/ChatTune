@@ -1,5 +1,9 @@
 """Adaptador HTTP local do MVP, uma operação financeira por vez."""
 import csv
+from urllib.parse import unquote
+from arquivos import importar, ArquivoIncompativel
+from layout_local import sugerir_layout
+from llm_local import LayoutInseguro
 from hashlib import sha256
 import json
 import logging
@@ -13,7 +17,7 @@ from secrets import token_hex
 from threading import Lock, Thread, Event
 from time import monotonic_ns
 
-from avulsa import RevisaoAlterada, RevisaoAvulsa, faltantes
+from avulsa import RevisaoAlterada, RevisaoAvulsa, faltantes, ler_texto_pix
 from catalogo import Componente as C
 from competencia import Livro
 from contrato import diretiva, evento, valido
@@ -49,6 +53,7 @@ class Servidor(ThreadingHTTPServer):
         self.revisoes = {}
         self.decisoes = {}
         self.assinaturas = {}
+        self.inferencia = Lock()
         self.operacao = Lock()
         super().__init__(("127.0.0.1", 0), handler or HTTP)
 
@@ -116,7 +121,7 @@ class HTTP(BaseHTTPRequestHandler):
                 if not 0 < tamanho <= 16384:
                     raise ValueError
                 pedido = json.loads(self.rfile.read(tamanho))
-                if not isinstance(pedido, dict) or pedido.keys() - {"decisao", "correcoes", "candidato", "versao"}:
+                if not isinstance(pedido, dict) or pedido.keys() - {"decisao", "correcoes", "candidato", "versao", "regra"}:
                     raise ValueError
                 assinatura = sha256(json.dumps(pedido, sort_keys=True).encode()).digest()
                 if ident in self.server.decisoes:
@@ -128,6 +133,18 @@ class HTTP(BaseHTTPRequestHandler):
                 versao = pedido.pop("versao", 0)
                 if type(versao) is not int or versao != revisao.versao:
                     return self.resposta("application/json", b"{}", 409)
+                if pedido.get("decisao") == "consultar" and set(pedido) == {"decisao", "correcoes"}:
+                    campos = pedido["correcoes"]
+                    if not valido("Sugestoes", campos) or campos.get("contaOuCartaoId") != "pix-local":
+                        raise ValueError
+                    with Livro(self.server.banco) as livro:
+                        nova = RevisaoAvulsa.consultar(livro, campos, interacao=ident)
+                    nova.versao = revisao.versao + 1
+                    estado = dict(estado="concluido", componente=nova.previa())
+                    revisao.fechar()
+                    self.server.revisoes[ident] = nova
+                    self.server.estados[ident] = estado
+                    return self.resposta("application/json", json.dumps(estado).encode())
                 if pedido == {"decisao": "fechar"}:
                     revisao.fechar()
                     mensagem = "Revisão descartada."
@@ -135,9 +152,15 @@ class HTTP(BaseHTTPRequestHandler):
                     with Livro(self.server.banco) as livro:
                         revisao.confirmar(livro, pedido["decisao"], agora(),
                                           candidato=pedido.get("candidato"),
-                                          correcoes=pedido.get("correcoes"))
+                                          correcoes=pedido.get("correcoes"), regra=pedido.get("regra", "manter"))
                     mensagem = ("Despesa gravada." if pedido["decisao"] == "nova"
                                 else "Compra já registrada. Nenhuma despesa adicionada.")
+                    if pedido.get("regra") == "atualizar":
+                        mensagem += " Categoria salva para as próximas despesas."
+                    elif pedido.get("regra") == "automatizar":
+                        mensagem += " Gravação automática ativada para entradas Pix explícitas."
+                    elif pedido.get("regra") == "desativar":
+                        mensagem += " Regra desativada para as próximas despesas."
                 self.server.decisoes[ident] = assinatura
                 del self.server.revisoes[ident]
                 estado = dict(estado="encerrado", mensagem=mensagem)
@@ -150,7 +173,50 @@ class HTTP(BaseHTTPRequestHandler):
                 return self.resposta("application/json", b"{}", 422)
         self.resposta("application/json", json.dumps(estado).encode())
 
+    def desfazer_entrada(self, ident):
+        try:
+            tamanho = int(self.headers["Content-Length"])
+            if not 0 < tamanho <= 256:
+                raise ValueError
+            dados = json.loads(self.rfile.read(tamanho))
+            if not isinstance(dados, dict) or set(dados) != {"referenciaDesfazer"}:
+                raise ValueError
+            referencia = dados["referenciaDesfazer"]
+            if not isinstance(referencia, str) or not re.fullmatch("[a-f0-9]{32}", referencia):
+                raise ValueError
+            with self.server.operacao, Livro(self.server.banco) as livro:
+                livro.desfazer_entrada(ident, referencia)
+                estado = dict(estado="encerrado", mensagem="Despesa desfeita e retirada do relatório.")
+                self.server.estados[ident] = estado
+        except (TypeError, ValueError, KeyError):
+            return self.resposta("application/json", b"{}", 409)
+        self.resposta("application/json", json.dumps(estado).encode())
+
+    def analisar_layout(self):
+        if not self.server.inferencia.acquire(blocking=False):
+            return self.resposta("application/json", b'{"erro":"Modelo ocupado. Tente novamente."}', 503)
+        try:
+            tamanho = int(self.headers["Content-Length"])
+            if not 0 < tamanho <= 12 * 1024**2:
+                raise ValueError
+            raw = self.rfile.read(tamanho)
+            if len(raw) != tamanho:
+                raise ValueError
+            mapa = sugerir_layout(raw)
+        except LayoutInseguro as erro:
+            return self.resposta("application/json", json.dumps({"erro":str(erro)}).encode(), 422)
+        except Exception:
+            return self.resposta("application/json", json.dumps({"erro":"Layout não reconhecido. Use o leitor normal."}).encode(), 422)
+        finally:
+            self.server.inferencia.release()
+        self.resposta("application/json", json.dumps(mapa).encode())
+
     def do_POST(self):
+        if self.path == "/layout" and self.headers.get("X-ChatTune") == "1":
+            return self.analisar_layout()
+        desfazer = re.fullmatch(r"/desfazer/([a-f0-9]{32})", self.path)
+        if desfazer and self.headers.get("X-ChatTune") == "1":
+            return self.desfazer_entrada(desfazer[1])
         decisao = re.fullmatch(r"/decidir/([a-f0-9]{32})", self.path)
         if decisao and self.headers.get("X-ChatTune") == "1":
             return self.decidir(decisao[1])
@@ -192,7 +258,7 @@ class HTTP(BaseHTTPRequestHandler):
                         resultado = self.avulsa(json.loads(raw))
                 if self.rota in ("entrada", "confirmar"):
                     self.server.assinaturas[chave] = assinatura
-                estado = "revisao" if self.rota == "lote" else "concluido"
+                estado = "revisao" if self.rota == "lote" and resultado["nome"] == C.LOTE.value else "concluido"
                 self.server.estados[self.id] = dict(estado=estado, componente=resultado)
                 self.emitir("componente", resultado)
                 self.emitir("fim", {})
@@ -210,6 +276,9 @@ class HTTP(BaseHTTPRequestHandler):
                 r = livro.relatorio(mes)
             return diretiva(C.RELATORIO, competencia=mes, receitasCentavos=r.receitas,
                             despesasCentavos=r.despesas)
+        explicita = isinstance(dados, dict) and set(dados) == {"texto"}
+        if explicita:
+            dados = ler_texto_pix(dados["texto"])
         if not valido("Sugestoes", dados):
             raise ValueError
         if dados.get("valorCentavos") == 0:
@@ -217,21 +286,28 @@ class HTTP(BaseHTTPRequestHandler):
         with Livro(self.server.banco) as livro:
             revisao = RevisaoAvulsa.consultar(livro, dados, interacao=self.id)
             cartao = revisao.previa()
-            if (not faltantes(dados) and dados["descricao"] == "Padaria Sol"
+            if (explicita and not faltantes(dados) and revisao.permite_automacao
                     and dados["contaOuCartaoId"] == "pix-local"
                     and not cartao["props"]["possiveisDuplicados"]):
+                referencia = token_hex(16)
                 try:
-                    revisao.confirmar(livro, "nova", agora())
+                    revisao.confirmar(livro, "nova", agora(), referencia=referencia)
                 except RevisaoAlterada:
                     cartao = revisao.previa()
                 else:
                     return diretiva(C.AUTOMATICO, mensagem="Despesa gravada",
-                                    referenciaDesfazer=token_hex(16))
+                                    referenciaDesfazer=referencia)
             self.server.revisoes[self.id] = revisao
             return cartao
 
     def confirmar(self, dados):
         lote, indices = self.server.lotes[self.id]
+        conferiu = False
+        if lote.colunas_sugeridas:
+            if not isinstance(dados, dict) or set(dados) != {"conferiuColunas", "excluir"}:
+                raise ValueError
+            conferiu = dados["conferiuColunas"]
+            dados = dados["excluir"]
         if not valido("*texto", dados) or set(dados) - indices.keys():
             raise ValueError
         excluir = [indices[k] for k in dados]
@@ -240,7 +316,7 @@ class HTTP(BaseHTTPRequestHandler):
         total = lote.quantidade_confirmadas + len(lote.aceitas)
         resultado = diretiva(C.LOTE, loteId=self.id, quantidadeConfirmadas=total, linhas=[])
         with Livro(self.server.banco) as livro:
-            lote.confirmar(excluir, agora(), livro=livro)
+            lote.confirmar(excluir, agora(), livro=livro, conferiu_colunas=conferiu)
         del self.server.lotes[self.id]
         return resultado
 
@@ -252,11 +328,21 @@ class HTTP(BaseHTTPRequestHandler):
 
         try:
             with Livro(self.server.banco) as livro:
-                lote = Lote(livro, BytesIO(raw), Formato.CSV_FATURA, fatura(raw), avancar=avancar)
+                tipo = self.headers.get("X-Documento")
+                layout = self.headers.get("X-Layout")
+                if tipo and (layout or not raw.startswith(b"cartao,id,data,competencia,descricao,valor")):
+                    formato, registros = importar(raw, tipo, unquote(self.headers.get("X-Origem", "")),
+                                                  self.headers.get("X-Competencia", ""),
+                                                  mapa=json.loads(layout) if layout else None)
+                else:
+                    formato, registros = Formato.CSV_FATURA, fatura(raw)
+                lote = Lote(livro, BytesIO(raw), formato, registros, avancar=avancar)
             if parar.is_set():
                 lote._descartar()
             else:
                 fila.put(lote)
+        except ArquivoIncompativel as erro:
+            fila.put(str(erro))
         except Exception:
             fila.put(None)
 
@@ -284,11 +370,14 @@ class HTTP(BaseHTTPRequestHandler):
             except Empty:
                 self.escrever(b": manutencao\n\n")
                 continue
+            if isinstance(item, str):
+                return diretiva(C.VALIDACAO, codigo="ARQUIVO", mensagem=item)
             if item is None:
                 raise ValueError
             if isinstance(item, Lote):
                 self.server.lotes[self.id] = item, indices
-                return painel()
+                return diretiva(C.LOTE, loteId=self.id, quantidadeConfirmadas=total,
+                                linhas=linhas, conferirColunas=item.colunas_sugeridas)
             ultimo = self.ms()
             self.tempos["avancos"].append(ultimo)
             i, linha, resultado, resumo = item

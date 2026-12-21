@@ -55,4 +55,75 @@ D03 aprovada em 21/12/2026. O fluxo local de nova compra cobre a conta pix-local
 
 - tests/test_avulsa.py verifica os dois limites da janela de três dias na virada do ano, separação por conta, normalização do estabelecimento e divergência de valor. Se surgir outra compra enquanto a revisão está aberta, a confirmação devolve uma prévia atualizada.
 - python3 -B tests/check_sse.py --concorrencia verifica quatro confirmações simultâneas com uma só gravação e respostas iguais. Uma versão antiga da revisão recebe HTTP 409, inclusive na segunda tentativa. A confirmação do lote CSV também aceita a repetição do mesmo pedido após queda da conexão.
-- Os recibos de repetição são mantidos em memória durante a execução do servidor. Falta validar recuperação após reinício e cruzamento PDF/CSV. A revisão de regras futuras da CTUNE-32 segue pendente.
+- Os recibos de repetição são mantidos em memória durante a execução do servidor. Falta validar recuperação após reinício e cruzamento PDF/CSV.
+
+### CTUNE-32 • Regras de categoria na entrada Pix
+
+Em 21/12/2026, o fluxo local passou a consultar regras por conta e descrição normalizada conforme D03. Em “Nova despesa Pix”, preencha a descrição e selecione “Consultar categoria e possíveis duplicidades”. A consulta não grava despesas. Preencha também data e valor para verificar duplicidades.
+
+A opção padrão aplica a categoria somente à despesa atual. “Lembrar categoria” cria uma sugestão para as próximas compras. Uma regra existente pode ser atualizada ou desativada na confirmação de uma nova compra. O descarte e a escolha “Mesma compra” preservam a regra e o lançamento original. A prévia de PDF na VPN continua independente.
+
+- tests/test_regras.py cobre normalização, isolamento por conta, exceção pontual, atualização, desativação, abandono, conflito entre revisões e reversão da mudança de regra quando a gravação da despesa falha.
+- tests/check_sse.py --concorrencia usa HTTP real e SQLite temporário. A categoria de Loja Central passa de Outros para Saúde. Desativar a regra elimina a próxima sugestão e a primeira despesa permanece em Outros. O exemplo automático de Padaria Sol é preparado apenas na base de teste.
+- tests/check_upload.py verifica a consulta e as opções de correção no cliente com DOM e transporte simulados. Lembrar uma categoria mantém a revisão obrigatória. A CTUNE-10 oferece uma autorização separada para gravar automaticamente.
+
+### CTUNE-10 • Entrada rápida Pix em 21/12/2026
+
+No servidor local, abra “Nova despesa Pix”, preencha os campos e selecione “Gravar automaticamente entradas Pix explícitas com esta categoria” para as próximas despesas. Confirme a compra. Para testar com a mesma loja, escolha uma data fora da janela de três dias da D03.
+
+Na entrada rápida, use `Padaria Sol | 45,90 | 24/06/2026 | Pix`. O formato adotado requer quatro campos separados por barras verticais. Pix identifica a única conta pix-local deste ambiente. A entrada rápida aceita centavos com vírgula e agrupamento de milhares com ponto. Não há teto de negócio. Aplica-se o intervalo de inteiros exatos do contrato JSON.
+
+- CTUNE-27. Só o texto explícito com regra automática ativa e sem candidato grava diretamente. Campos sugeridos, conta ausente, total ambíguo, data inválida, estabelecimento desconhecido ou regra sem automação abrem revisão. O lote segue o fluxo próprio.
+- CTUNE-22. A gravação e a referência de desfazer estão na mesma transação SQLite. No teste HTTP, R$ 45,90 mais R$ 1.000.000,01 resultam em R$ 1.000.045,91. Desfazer duas vezes mantém o total em R$ 45,90. O histórico é preservado. A despesa desfeita sai dos totais e dos candidatos mesmo ao reabrir o banco. Uma edição posterior impede a reversão pelo recibo antigo.
+- CTUNE-28. Em loopback, cinco aquecimentos e 100 gravações sequenciais com datas espaçadas em quatro dias. Resposta completa no servidor com p95 de 21,44 ms e máximo de 25,47 ms. A meta era p95 inferior a 200 ms. A medição não inclui renderização ou latência dos dispositivos externos.
+
+Reprodução com `python3 -B -m unittest discover -s tests`, `python3 -B tests/check_upload.py` e `python3 -B tests/check_sse.py --concorrencia --medir`. A última execução atualiza tests/medicoes-sse.json. Os testes da interface usam DOM simulado.
+
+## CTUNE-55 • Matriz de importação para CTUNE-18
+
+Escopo de 21/12/2026. Validar fatura de cartão e extrato de conta em CSV, PDF e OFX. A entrada rápida Pix da CTUNE-10 não se aplica a lotes. Usar amostras sanitizadas na [CTUNE-55](https://geniaitech.atlassian.net/browse/CTUNE-55) e manter arquivos financeiros fora do Git.
+
+| Documento | CSV | PDF | OFX |
+|---|---|---|---|
+| Fatura | Lote sintético com compras positivas. Conferir colunas e sinais do emissor. | Fatura Nubank de referência na CTUNE-17. Validar equivalência com os outros formatos. | Validar estrutura de cartão, compras, pagamentos e estornos. |
+| Extrato | Campos com saídas negativas testados. Validar leitura do arquivo completo. | Validar identificação de movimentações e exclusão de saldos. | Leitor XML de uma conta testado. Conferir estrutura e identificadores do banco. |
+
+Para cada combinação, conferir datas, competência, sinais, valores em centavos, natureza e contagem antes e depois da confirmação. A prévia não altera totais. Tratar estorno ou natureza incerta por revisão. Verificar descarte e reenvio parcial. Reimportar o mesmo período em outro formato e conferir que a mesma compra não gera uma segunda despesa. Preservar duas compras legítimas com data, valor e descrição iguais. Cruzar pagamento no extrato com crédito na fatura sem somar nova despesa ou receita. Registrar evidências sanitizadas por formato, sem incluir dados pessoais.
+
+### CTUNE-55 • Resultados de compatibilidade em 21/12/2026
+
+O formulário local em tests/upload.html envia tipo do documento, apelido de origem e competência de fatura. Informe o mesmo apelido ao importar outro formato da mesma conta ou cartão. Use apelidos diferentes para contas distintas. Para extratos, a competência vem da data de cada linha. A homologação VPN de PDF é outro serviço.
+
+| Amostra | Leitura verificada |
+|---|---|
+| Fatura CSV | 38 linhas com valores brasileiros, incluindo créditos negativos |
+| Faturas OFX | 38 e 32 linhas com cabeçalho OFX 1.02, sinais invertidos em relação ao CSV e identificadores repetidos |
+| Fatura PDF | 14 linhas no layout Nubank da CTUNE-17 |
+| Extrato PDF | 10 movimentos no layout com descrição e valor seguidos da data. O saldo do cabeçalho foi excluído |
+| Extrato XLSX | 29 movimentos de uma folha com cabeçalho após os dados cadastrais. A coluna saldo foi excluída |
+| Extrato OFX e CSV | Cobertura sintética de XML e SGML, CSV com separador ponto e vírgula e codificação Windows-1252. Faltam amostras reais |
+| ZIP | Leitura em memória de um documento desprotegido. O anexo protegido solicita o arquivo extraído |
+
+Em dois bancos lógicos de teste com apelidos diferentes, a comparação do CSV com o OFX de 38 linhas confirmou os mesmos pares de data, descrição e valor normalizado, inclusive multiplicidade. Nos dois sentidos, 35 despesas confirmadas na primeira passagem, três créditos em revisão e zero novas despesas na segunda. Os candidatos de outro arquivo ficam pendentes. Esta tela permite excluí-los da confirmação. A resolução individual de conflitos de lote ainda está pendente.
+
+O identificador bancário é usado quando único no OFX da origem. Sem identificador confiável, o hash do arquivo e a posição preservam linhas repetidas no mesmo documento. Para outro arquivo da mesma origem, aplica-se a janela de três dias da D03. As verificações entre arquivos abrangem as importações registradas por este leitor. Layouts de PDF e planilha variam entre instituições. O reconhecimento dos exemplos não confirma compatibilidade universal.
+
+Instale a dependência de PDF de requirements-importacao.txt. Execute `python3 -B -m unittest discover -s tests` para os casos sintéticos e `python3 -B tests/check_arquivos.py` para o ensaio HTTP local com as amostras privadas disponíveis. O ensaio usa arquivos nomeados pelo ID do anexo em .privado/ctune55 e a fatura de referência em .privado/fatura.pdf. Nenhum documento deve ser versionado.
+
+### Contrato financeiro v1 e interpretação local
+
+tests/test_interpretador.py cobre o exemplo fictício, a inversão de sinais de faturas, a competência de outro ano, o reconhecimento de colunas alternativas e a recusa de ambiguidades. A validação bloqueia alteração de valor, data ou descrição, exclusão ou troca de posição de linhas e propriedades extras.
+
+No teste HTTP de colunas sugeridas, o servidor recusa confirmar sem conferência. Após conferência, grava uma única linha de R$ 19,90 e ignora o saldo. O teste de cliente simulado confere a habilitação do botão e o envio do aceite. O teste privado tests/check_arquivos.py passou novamente com o contrato ativo nos formatos CSV, OFX, PDF e XLSX. A cobertura dos anexos não mede a precisão do classificador em outros bancos.
+
+### Teste do LLM local em 21/12/2026
+
+Ollama 0.40.25 no ARM64, CPU e Qwen 2.5 0.5B. O ensaio tests/check_llm.py usa apenas dados fictícios. O modelo indicou corretamente as três colunas em ordens distintas. Tempos de análise de uma rodada com o modelo carregado, sem incluir a confirmação do lote.
+
+| Arquivo | Índices de data, descrição e valor a partir de zero | Tempo |
+|---|---|---|
+| CSV com saldo e canal | 2, 1, 0 | 4,54 s |
+| XLSX | 0, 1, 2 | 3,97 s |
+| PDF tabular de texto | 2, 0, 1 | 3,67 s |
+
+Após confirmar as três prévias de R$ 12,30 com origens distintas, o relatório apresentou R$ 36,90 em três movimentos. Duas versões anteriores do prompt retornaram mapas incompletos, rejeitados antes da gravação. Os três exemplos não estimam a precisão em arquivos de outros emissores. O adaptador externo foi verificado com resposta HTTPS simulada, sem credenciais reais.

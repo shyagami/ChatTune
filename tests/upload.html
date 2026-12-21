@@ -1,11 +1,28 @@
 <!doctype html>
 <html lang="pt-BR">
 <meta charset="utf-8">
-<title>ChatTune · Revisão local</title>
-<style>body{font:1rem/1.55 system-ui;max-width:46rem;margin:3rem auto;padding:1rem;color:#163747}button,input{font:inherit;padding:.45rem;margin:.4rem}button{color:white;background:#12635a;border:0;border-radius:.35rem}button:disabled{background:#777}output,section{display:block;padding:1rem;background:#edf6f5;margin:1rem 0}[hidden]{display:none}</style>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ChatTune · Homologação</title>
+<style>body{font:1rem/1.55 system-ui;max-width:46rem;margin:3rem auto;padding:1rem;color:#163747}*{box-sizing:border-box}section,p,code{overflow-wrap:anywhere}button,input,select{max-width:100%;font:inherit;padding:.45rem;margin:.4rem}button{color:white;background:#12635a;border:0;border-radius:.35rem}button:disabled{background:#777}output,section{display:block;padding:1rem;background:#edf6f5;margin:1rem 0}[hidden]{display:none}</style>
 <h1>ChatTune</h1>
-<label>Fatura CSV <input type="file" id="arquivo" accept=".csv"></label>
+<p>Homologação · Banco temporário compartilhado entre dispositivos.</p>
+<a href="/pdf">Abrir a revisão de parcelas do PDF de referência</a>
+<section><h2>Importar movimentações</h2>
+<label>Documento <select id="documento"><option value="fatura">Fatura de cartão</option><option value="extrato">Extrato</option></select></label>
+<label>Apelido da conta ou cartão <input id="origem" required maxlength="64" placeholder="Ex. Cartão principal"></label>
+<label id="mesDocumento">Competência da fatura <input type="month" id="competencia"></label>
+<p>Use o mesmo apelido para comparar arquivos da mesma origem. Evite números de conta e cartão.</p>
+<label><input type="checkbox" id="usarLLM"> Interpretar tabela desconhecida com LLM local</label>
+<p>Para CSV, XLSX ou PDF com cabeçalho e uma movimentação por linha. Confira as colunas sugeridas antes de confirmar.</p>
+<label>CSV, OFX, PDF, XLSX ou ZIP com um arquivo sem senha <input type="file" id="arquivo" accept=".csv,.ofx,.pdf,.xlsx,.zip"></label></section>
 <button id="avulsa" disabled>Nova despesa Pix</button>
+<form id="rapida">
+<label>Entrada rápida Pix <input required id="textoPix" placeholder="Padaria Sol | 45,90 | 24/06/2026 | Pix"></label>
+<button id="registrarPix" disabled>Registrar Pix</button>
+<p>Use estabelecimento | valor em reais | dia/mês/ano | Pix. Exemplo de entrada</p>
+<code>Padaria Sol | 45,90 | 24/06/2026 | Pix</code>
+<p>Somente regras com gravação automática ativa permitem registrar sem revisão.</p>
+</form>
 <output role="status" id="estado"></output>
 <button id="tentar" hidden>Consultar novamente</button>
 <section id="painel" hidden><h2 id="titulo"></h2><div id="detalhes"></div></section>
