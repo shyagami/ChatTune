@@ -102,10 +102,11 @@ class Livro:
         """)
 
         colunas = {r["name"] for r in self.db.execute("PRAGMA table_info(lancamentos)")}
-        for campo in ("categoria", "descricao"):
+        for campo in ("categoria", "descricao", "conta"):
             if campo not in colunas:
                 self.db.execute(f"ALTER TABLE lancamentos ADD COLUMN {campo} TEXT NOT NULL DEFAULT ''")
         self.db.executescript("""
+            CREATE INDEX IF NOT EXISTS busca_despesa ON lancamentos(conta, natureza, transaction_date);
             CREATE TABLE IF NOT EXISTS parcelas (
                 chave TEXT PRIMARY KEY, compra TEXT NOT NULL, posicao INTEGER NOT NULL,
                 quantidade INTEGER NOT NULL, origem TEXT UNIQUE,

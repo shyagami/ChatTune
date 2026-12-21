@@ -51,3 +51,38 @@ class TestAvulsa(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.revisao.confirmar(self.livro, "nova", self.agora, correcoes=campos)
         self.assertEqual(self.livro.resumo("2026-06"), (9180, 2))
+
+
+class TestD03(unittest.TestCase):
+    def setUp(self):
+        self.livro = self.enterContext(Livro())
+        self.campos = dict(descricao="CAFÉ - Sol", valorCentavos=1200,
+                           data="2026-12-31", contaOuCartaoId="pix-local")
+        self.agora = datetime(2026, 12, 31)
+        self.chave = self.abrir().confirmar(self.livro, "nova", self.agora)
+
+    def abrir(self, **alteracoes):
+        return RevisaoAvulsa.consultar(self.livro, self.campos | alteracoes)
+
+    def test_janela_inclusiva_e_conta(self):
+        for dia, total in [("2026-12-27",0), ("2026-12-28",1), ("2027-01-03",1),
+                           ("2027-01-04",0)]:
+            with self.subTest(dia=dia):
+                self.assertEqual(len(self.abrir(data=dia).previa()["props"]["possiveisDuplicados"]), total)
+        self.assertFalse(self.abrir(contaOuCartaoId="outra").previa()["props"]["possiveisDuplicados"])
+
+    def test_indicios_nao_vinculam(self):
+        for nome, valor, total in [(" cafe  sol ",1300,1), ("Outro",1200,1), ("Outro",1300,0)]:
+            r = self.abrir(descricao=nome, valorCentavos=valor)
+            self.assertEqual(len(r.previa()["props"]["possiveisDuplicados"]), total)
+        self.assertEqual(self.livro.resumo("2026-12"), (1200,1))
+
+    def test_candidato_concorrente(self):
+        from avulsa import RevisaoAlterada
+        a, b = self.abrir(), self.abrir()
+        a.confirmar(self.livro, "nova", self.agora)
+        with self.assertRaises(RevisaoAlterada):
+            b.confirmar(self.livro, "nova", self.agora)
+        self.assertEqual(len(b.previa()["props"]["possiveisDuplicados"]), 2)
+        b.confirmar(self.livro, "mesma", self.agora, candidato=self.chave)
+        self.assertEqual(self.livro.resumo("2026-12"), (2400,2))

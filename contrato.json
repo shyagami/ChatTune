@@ -9,7 +9,7 @@
   "Sugestoes":{"descricao?":"texto","valorCentavos?":"inteiro","data?":"data","contaOuCartaoId?":"texto","categoriaId?":"texto"},
   "Divergencia":{"lancamentoId":"texto","valorRegistradoCentavos":"inteiro","valorCobradoCentavos":"inteiro"},
   "SilentToast":{"mensagem":"texto","referenciaDesfazer":"texto"},
-  "TransactionConfirmCard":{"interacaoId":"texto","faltantes":"*Campo","sugestoes":"Sugestoes","possiveisDuplicados":"*Referencia"},
+  "TransactionConfirmCard":{"interacaoId":"texto","versao?":"inteiro","faltantes":"*Campo","sugestoes":"Sugestoes","possiveisDuplicados":"*Referencia"},
   "BatchReviewDrawer":{"loteId":"texto","quantidadeConfirmadas":"inteiro","linhas":"*Linha","competenciaSugerida?":"mes","requerConfirmacaoCompetencia?":"booleano"},
   "GuardrailGateModal":{"codigo":"texto","mensagem":"texto","referenciaRastreio?":"texto"},
   "MonthlyReportCard":{"competencia":"mes","receitasCentavos":"inteiro","despesasCentavos":"inteiro","divergencias?":"*Divergencia"}
