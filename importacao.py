@@ -68,3 +68,39 @@ def interpretar(formato: Formato, campos: dict[str, str], data: date,
     if not magnitude:
         return Revisao("Valor sem direção")
     return Dados(natureza, magnitude, data, mes)
+
+
+def _itens_documento(tipo: str, original: bytes, *, comerciais=(), categorias=None,
+                       transporte=None):
+    """Catálogo comercial local verificado, independente das categorias conhecidas."""
+    from documentos import extrair, processar
+    if tipo not in ("PDF", "foto") or not isinstance(original, bytes) or not original:
+        raise ValueError("Documento inválido")
+    linhas = extrair(tipo, original)
+    if not linhas:
+        yield Revisao("Documento ilegível ou formato não suportado")
+    for texto, confiavel in linhas:
+        yield processar(texto, confiavel, comerciais, categorias or {}, transporte)
+
+
+def preparar_documento(tipo, original, **opcoes):
+    return list(_itens_documento(tipo, original, **opcoes))
+
+
+def revisar_documento_sse(destino, medicao, tipo, original, **opcoes):
+    """Emitir progresso antes da extração, com revisão local por linha."""
+    from catalogo import Componente, transmitir
+
+    from contrato import diretiva
+    from secrets import token_hex
+
+    def resumos():
+        for item in _itens_documento(tipo, original, **opcoes):
+            if isinstance(item, Revisao):
+                resumo = f"Revisão necessária — {item.motivo}"
+            else:
+                resumo = f"Categoria sugerida — {item.categoria}"
+            yield dict(linhaId=token_hex(12), estado="pendente", resumo=resumo)
+
+    painel = diretiva(Componente.LOTE, loteId=token_hex(16), quantidadeConfirmadas=0, linhas=[])
+    transmitir(destino, medicao, painel, resumos())

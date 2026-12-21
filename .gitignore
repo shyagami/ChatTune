@@ -1,0 +1,6 @@
+__pycache__/
+*.py[cod]
+.privado/
+.homologacao/
+*.db
+*.db-*

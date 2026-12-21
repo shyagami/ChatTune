@@ -1,4 +1,6 @@
 import unittest
+from contrato import diretiva
+
 from catalogo import Componente, Medicao, montar, selecionar
 
 
@@ -49,3 +51,35 @@ class TestCatalogo(unittest.TestCase):
         m.progresso()
         self.assertEqual(m.primeiro_ms, 100)
         self.assertIsNone(m.completa_ms)
+
+    def test_fluxo(self):
+        from io import BytesIO
+        from catalogo import transmitir
+        saida = BytesIO()
+        m = medir(400, 900)
+
+        def linhas():
+            self.assertEqual(m.primeiro_ms, 400)
+            yield dict(linhaId="a", estado="pendente", resumo="Primeira")
+            self.assertIn(b"Primeira", saida.getvalue())
+            self.assertIsNone(m.completa_ms)
+            yield dict(linhaId="b", estado="pendente", resumo="Segunda")
+
+        transmitir(saida, m, diretiva(Componente.LOTE, loteId="x", linhas=[], quantidadeConfirmadas=0), linhas())
+        eventos = [s for s in saida.getvalue().decode().splitlines() if s.startswith("event:")]
+        self.assertEqual(eventos, ["event: " + t for t in
+                                   ("processing_status", "linha", "linha", "componente", "fim")])
+        self.assertEqual(m.completa_ms, 900)
+        m = medir(175)
+        transmitir(BytesIO(), m, diretiva(Componente.AUTOMATICO, mensagem="Salvo", referenciaDesfazer="ref"))
+        self.assertEqual((m.primeiro_ms, m.completa_ms), (None, 175))
+
+    def test_queda(self):
+        from unittest.mock import Mock
+        from catalogo import transmitir
+        destino = Mock()
+        destino.flush.side_effect = [None, BrokenPipeError()]
+        m = medir(400)
+        with self.assertRaises(BrokenPipeError):
+            transmitir(destino, m, diretiva(Componente.LOTE, loteId="x", linhas=[], quantidadeConfirmadas=0), [])
+        self.assertEqual((m.primeiro_ms, m.completa_ms), (400, None))

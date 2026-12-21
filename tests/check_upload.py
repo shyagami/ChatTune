@@ -1,6 +1,10 @@
-"""Executa o manipulador local no Duktape com DOM simulado, sem abrir arquivos."""
+"""Testa cliente.js com DOM e transporte simulados em Duktape."""
 from ctypes import CDLL, c_char_p, c_int, c_void_p
 from pathlib import Path
+import json
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
 
 lib = CDLL("libduktape.so.207")
 lib.duk_create_heap.restype = c_void_p
@@ -11,26 +15,107 @@ lib.duk_get_global_string.argtypes = [c_void_p, c_char_p]
 lib.duk_push_string.argtypes = [c_void_p, c_char_p]
 lib.duk_pcall.argtypes = [c_void_p, c_int]
 lib.duk_destroy_heap.argtypes = [c_void_p]
-source = Path(__file__).with_name("upload.html").read_text().split("<script>")[1].split("</script>")[0]
-script = """
-var campos = {
-  "#arquivo": {files: [], addEventListener: function(k, f) { this[k] = f; }},
-  "#estado": {textContent: ""}
-};
-var document = {querySelector: function(k) { return campos[k]; }};
-""" + source + """
-campos["#arquivo"].files = [{}];
-campos["#arquivo"].change();
-if (campos["#estado"].textContent !== "Preparando envio…") throw Error("Sem indicador");
-campos["#arquivo"].files = [];
-campos["#arquivo"].change();
-if (campos["#estado"].textContent !== "") throw Error("Indicador residual");
+capturas = json.load(sys.stdin) if "--capturas" in sys.argv else []
+script = "var capturas=" + json.dumps(capturas) + ";\n" + (ROOT/"cliente.js").read_text() + "\niniciarTeste(" + (ROOT/"contrato.json").read_text() + r""");
+function iniciarTeste(schema){
+  var campos={}, pedidos=[], filhos=[];
+  var documentMock={
+    querySelector:function(k){return campos[k]||(campos[k]={
+      setAttribute:function(k,v){this[k]=v;},
+      appendChild:function(p){filhos.push(p);}
+    });},
+    createElement:function(){return {};}
+  };
+  document=documentMock;
+  XMLHttpRequest=function(){
+    this.open=function(m){this.metodo=m;};
+    this.setRequestHeader=function(){};
+    this.getResponseHeader=function(){return "text/event-stream";};
+    this.send=function(){pedidos.push(this);};
+  };
+  function ok(v,msg){if(!v) throw Error(msg);}
+  function resposta(s,status){
+    var x=pedidos[pedidos.length-1];
+    x.status=status||200;x.responseText=s;x.onloadend();
+  }
+  function evento(t,v){return "event: "+t+"\ndata: "+JSON.stringify(v)+"\n\n";}
+  iniciar(schema);
+  enviar("entrada","{}","a");
+  ok(el("estado").textContent==="Preparando envio…","indicador");
+  var card={nome:"TransactionConfirmCard",props:{interacaoId:"a",faltantes:["data"],sugestoes:{},possiveisDuplicados:[]}};
+  resposta(evento("componente",card)+evento("fim",{}));
+  ok(filhos.pop().name==="data","campo");
+  card.props.faltantes=["outro"];
+  ok(!valido("componente",card),"enum");
+  crypto={randomUUID:function(){return "b";}};
+  el("arquivo").files=["fatura.csv"];
+  el("arquivo").value="fatura.csv";
+  el("arquivo").onchange();
+  ok(el("arquivo").value==="" && /Preparando/.test(el("estado").textContent),"upload");
+  var linha={linhaId:"1",resumo:"<teste>",estado:"pendente"};
+  resposta(evento("linha",{loteId:"b",linha:linha})+evento("componente",{nome:"Outro",props:{}}));
+  ok(filhos[filhos.length-1].textContent==="<teste>" && el("confirmar").disabled,"preservação");
+  resposta("",503);
+  ok(!el("tentar").hidden,"nova consulta");
+  el("tentar").onclick();
+  resposta(JSON.stringify({estado:"revisao",componente:{nome:"BatchReviewDrawer",props:{
+    loteId:"b",quantidadeConfirmadas:39,linhas:[linha]}}}));
+  filhos[filhos.length-1].onclick();
+  ok(!el("confirmar").disabled,"excluir");
+  filhos[filhos.length-1].onclick();
+  ok(el("confirmar").disabled,"restaurar");
+  enviar("entrada","","c");
+  resposta("");
+  resposta("",404);
+  ok(/histórico/.test(el("estado").textContent),"incerto");
+  ok(el("painel")["data-component"]==="BatchReviewDrawer","lote");
+  ok(pedidos.map(function(x){return x.metodo;}).join()==="POST,POST,GET,GET,POST,GET","reenvio");
+  [
+    ["SilentToast",{mensagem:"OK",referenciaDesfazer:"a"}],
+    ["GuardrailGateModal",{codigo:"ZERO",mensagem:"Confira"}],
+    ["MonthlyReportCard",{competencia:"2026-06",receitasCentavos:0,despesasCentavos:10000,
+      divergencias:[{lancamentoId:"a",valorRegistradoCentavos:10000,valorCobradoCentavos:10100}]}]
+  ].forEach(function(par){
+    enviar(par[0]==="MonthlyReportCard"?"relatorio":"entrada","","d");
+    resposta(evento("componente",{nome:par[0],props:par[1]})+evento("fim",{}));
+    ok(el("painel")["data-component"]===par[0],par[0]);
+    if(par[0]==="MonthlyReportCard"){
+      ok(filhos[filhos.length-2].textContent.indexOf("Despesas R$ 100,00")>=0,"total provisório");
+      ok(filhos[filhos.length-1].textContent==="R$ 100,00 · Em revisão R$ 101,00","divergência");
+    }
+  });
+  capturas.forEach(function(c){
+    enviar(c.rota,"",c.id);
+    var x=pedidos[pedidos.length-1];
+    ok(/Preparando/.test(el("estado").textContent),"antes do primeiro byte");
+    x.status=200;
+    // Cortes arbitrários, inclusive dentro do JSON e dos delimitadores.
+    for(var i=0;i<c.raw.length;i+=37){
+      x.responseText=c.raw.slice(0,i+37);
+      x.onprogress();
+    }
+    x.onloadend();
+    if(c.estado){
+      ok(pedidos[pedidos.length-1].metodo==="GET","consulta de estado");
+      resposta(JSON.stringify(c.estado));
+    }
+    ok(atual.resultado || c.estado,"diretiva válida");
+    ok(el("painel")["data-component"]===c.nome,c.nome);
+    ok(!/Consultando|indisponível|incerto/.test(el("estado").textContent),"recuperação");
+  });
+  enviar("entrada","","e");
+  resposta(evento("erro",{codigo:"FALHA",mensagem:"Erro",referenciaRastreio:"ref123"}));
+  ok(/ref123/.test(el("estado").textContent),"rastreio");
+}
+var document, XMLHttpRequest, crypto;
 """
+lib.duk_safe_to_lstring.argtypes = [c_void_p, c_int, c_void_p]
+lib.duk_safe_to_lstring.restype = c_char_p
 try:
     lib.duk_get_global_string(ctx, b"eval")
     lib.duk_push_string(ctx, script.encode())
     if lib.duk_pcall(ctx, 1):
-        raise RuntimeError("Falha no teste JavaScript do indicador")
-    print("OK: seleção e limpeza sem SSE")
+        raise RuntimeError(lib.duk_safe_to_lstring(ctx, -1, None).decode())
+    print("OK: indicador, campos, recuperação, exclusão, restauração e ausência de reenvio")
 finally:
     lib.duk_destroy_heap(ctx)

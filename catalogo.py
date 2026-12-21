@@ -1,4 +1,4 @@
-"""Modelo local das decisões de apresentação. Sem envelope de transporte D02."""
+"""Modelo local das decisões de apresentação. Transporte definido em contrato.py."""
 from dataclasses import dataclass, field
 from enum import Enum
 from html import escape
@@ -60,3 +60,29 @@ class Medicao:
 
     def concluir(self):
         self.completa_ms = self._decorrido()
+
+
+def transmitir(destino, medicao, componente, linhas=None):
+    """Transmissão tipada de resultados já selecionados pelo backend."""
+    from contrato import evento, valido
+    if not valido("componente", componente):
+        raise ValueError("Componente inválido")
+
+    def emitir(tipo, dados):
+        destino.write(evento(tipo, dados))
+        destino.flush()
+
+    if linhas is not None:
+        if componente["nome"] != Componente.LOTE.value:
+            raise ValueError("Linhas exigem um lote")
+        props = componente["props"]
+        emitir("processing_status", {"etapa": "extracao", "mensagem": "Processando lote…"})
+        medicao.progresso()
+        recebidas = {}
+        for linha in linhas:
+            emitir("linha", {"loteId": props["loteId"], "linha": linha})
+            recebidas[linha["linhaId"]] = linha
+        componente = dict(componente, props=dict(props, linhas=list(recebidas.values())))
+    emitir("componente", componente)
+    emitir("fim", {})
+    medicao.concluir()

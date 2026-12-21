@@ -1,0 +1,16 @@
+{
+  "processing_status":{"etapa":"texto","mensagem":"texto"},
+  "linha":{"loteId":"texto","linha":"Linha"},
+  "fim":{},
+  "erro":{"codigo":"texto","mensagem":"texto","referenciaRastreio":"texto"},
+  "Linha":{"linhaId":"texto","resumo":"texto","estado":["pendente","resolvida","fora_da_confirmacao"],"valorCentavos?":"inteiro","data?":"data","motivoRevisao?":"texto","candidatosVinculo?":"*Referencia"},
+  "Referencia":{"lancamentoId":"texto","descricao":"texto","valorCentavos":"inteiro","data":"data","contaOuCartao?":"texto"},
+  "Campo":["descricao","valorCentavos","data","contaOuCartaoId","categoriaId"],
+  "Sugestoes":{"descricao?":"texto","valorCentavos?":"inteiro","data?":"data","contaOuCartaoId?":"texto","categoriaId?":"texto"},
+  "Divergencia":{"lancamentoId":"texto","valorRegistradoCentavos":"inteiro","valorCobradoCentavos":"inteiro"},
+  "SilentToast":{"mensagem":"texto","referenciaDesfazer":"texto"},
+  "TransactionConfirmCard":{"interacaoId":"texto","faltantes":"*Campo","sugestoes":"Sugestoes","possiveisDuplicados":"*Referencia"},
+  "BatchReviewDrawer":{"loteId":"texto","quantidadeConfirmadas":"inteiro","linhas":"*Linha","competenciaSugerida?":"mes","requerConfirmacaoCompetencia?":"booleano"},
+  "GuardrailGateModal":{"codigo":"texto","mensagem":"texto","referenciaRastreio?":"texto"},
+  "MonthlyReportCard":{"competencia":"mes","receitasCentavos":"inteiro","despesasCentavos":"inteiro","divergencias?":"*Divergencia"}
+}

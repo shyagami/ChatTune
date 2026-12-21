@@ -1,15 +1,13 @@
 <!doctype html>
 <html lang="pt-BR">
 <meta charset="utf-8">
-<title>CTUNE-52 · Prévia local</title>
-<label>Simular seleção para envio <input type="file" id="arquivo"></label>
+<title>ChatTune · Revisão local</title>
+<style>body{font:1rem/1.55 system-ui;max-width:46rem;margin:3rem auto;padding:1rem;color:#163747}button,input{font:inherit;padding:.45rem;margin:.4rem}button{color:white;background:#12635a;border:0;border-radius:.35rem}button:disabled{background:#777}output,section{display:block;padding:1rem;background:#edf6f5;margin:1rem 0}[hidden]{display:none}</style>
+<h1>ChatTune</h1>
+<label>Fatura CSV <input type="file" id="arquivo" accept=".csv"></label>
 <output role="status" id="estado"></output>
-<script>
-var arquivo = document.querySelector("#arquivo");
-arquivo.addEventListener("change", function () {
-  document.querySelector("#estado").textContent =
-    arquivo.files.length ? "Preparando envio…" : "";
-});
-</script>
-<p>Teste local sem transmissão de arquivos. A resposta do servidor está retida.</p>
+<button id="tentar" hidden>Consultar novamente</button>
+<section id="painel" hidden><h2 id="titulo"></h2><div id="detalhes"></div></section>
+<button id="confirmar" disabled hidden>Confirmar linhas aceitas</button>
+<script src="/cliente.js"></script>
 </html>

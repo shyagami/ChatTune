@@ -1,0 +1,383 @@
+<!doctype html>
+<html lang="pt-BR"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ChatTune · Revisão de fatura</title>
+<style>
+*{box-sizing:border-box}body{font:1rem/1.5 system-ui;margin:2rem auto;padding:0 1rem;max-width:52rem;color:#173c39;background:#f5f7f5}
+h1,h2{line-height:1.15;margin:.6rem 0}h2{font-size:1.2rem}
+form,article,section{background:white;border:1px solid #d6e3de;border-radius:14px;padding:1rem;margin:.8rem 0}
+button,input,select{font:inherit;max-width:100%;padding:.55rem;border:1px solid #94aca6;border-radius:8px;background:white;color:inherit}
+button{background:#116658;color:white;cursor:pointer}button:disabled{opacity:.6}
+form,header,.campos{display:flex;gap:.65rem;align-items:center;flex-wrap:wrap}header{justify-content:space-between}header strong{flex:1;min-width:10rem;overflow-wrap:anywhere}
+.parcela{min-width:0;width:100%}.resumo-parcela{overflow-wrap:anywhere}.resumo-parcela:empty{display:none}
+label[hidden]{display:none}label{max-width:100%;display:grid;font-size:.92rem;gap:.2rem}summary{cursor:pointer;color:#116658}
+aside:not(:empty),.alerta{background:#fff0cd;color:#633d00;padding:.8rem;border-radius:8px}
+details,.campos{margin-top:.7rem}article.fora{background:#e8edeb}
+#contagem{position:sticky;top:0;background:#153f3b;color:white;padding:.7rem;border-radius:8px;z-index:1}
+#grupos button{display:flex;justify-content:space-between;width:100%;background:white;color:inherit;border:0;border-bottom:1px solid #ddd;border-radius:0;text-align:left;overflow-wrap:anywhere}#confirmar{width:100%;font-weight:bold}#recibo{font-weight:bold}nav button,.regra,.lote,#mes{color:#116658;background:white}small{display:block}#filtro{margin-top:1rem}</style>
+<strong>ChatTune · Homologação</strong><h1>Revisar fatura</h1>
+<p>Use o PDF original do CTUNE-17. A revisão fica nesta aba. Somente regras que você optar por lembrar ficam neste navegador. Confirmar grava somente no banco temporário de testes. Reiniciar o contêiner apaga o banco.</p>
+<form><input aria-label="Fatura" type=file accept="application/pdf" required><small>Leitura automática ao selecionar o PDF</small></form>
+<div role=status></div><button hidden id="retomar">Consultar revisão ou recibo</button><aside></aside>
+<section hidden>
+<h2>Competência do lote</h2>
+<p>Confira o mês de referência das movimentações. A data de cada compra permanece igual.</p>
+<div class="campos"><input type=month aria-label="Competência" required><button id="mes">Aplicar ao lote</button></div>
+<p id="resultado"></p>
+</section>
+<main hidden><div id="contagem" aria-live="polite"></div><section><h2 id="total"></h2><p id="cobertura"></p><div id="grupos"></div><p id="outros"></p><button id="confirmar"></button><p id="recibo" role="status"></p><small>Só as linhas prontas serão gravadas. A revisão será descartada. Reenvie o PDF para recuperar as pendências.</small></section><nav class="campos"><button id="semcategoria">Sem categoria</button><button id="pendentes">Revisar pendências</button><button id="todas">Ver todas</button><button id="fechar">Recolher</button></nav><h2 id="filtro"></h2><div id="lista"></div></main>
+<template>
+<article>
+<header><small></small><strong></strong><b></b></header>
+<div class="campos">
+<label>Natureza<select class="tipo"><option>Em revisão</option><option>Despesa</option><option>Pagamento de fatura</option><option>Transferência</option></select></label>
+<label>Categoria<select class="categoria"><option value="">Escolher categoria</option></select></label>
+<label hidden>Parcela ou nova despesa<select class="parcela"></select><span class="resumo-parcela" aria-live="polite"></span></label>
+<label>Revisão<select class="acao"><option>Automática</option><option>Manter pendente</option><option>Conferida</option><option>Deixar de fora</option></select></label>
+</div>
+<div class="campos"><button class="lote">Aplicar às semelhantes</button><button class="regra">Lembrar categoria</button></div><small class="origem"></small><details><summary>Comparar com lançamento existente</summary>
+<p>Esta comparação manual é apenas uma simulação. Para vincular, use o seletor de parcelas e limpe os campos abaixo.</p>
+<div class="campos"><label>Descrição<input class="nome" maxlength="100"></label><label>Data<input type=date></label><label>Valor registrado em R$<input class="valor" inputmode="decimal" placeholder="0,00"></label></div>
+<p class="comparacao"></p>
+</details>
+<p class="aviso"></p>
+</article>
+</template>
+
+<script>
+function sugestao(nome,v){
+ if(v<0 && /^pagamento\b/i.test(nome))return 'Pagamento de fatura';
+ if(v<=0 || /estorno|reversão|financiamento|parcelamento/i.test(nome))return 'Em revisão';
+ return 'Despesa';
+}
+var macros=['Moradia','Alimentação','Transporte','Saúde','Educação','Lazer e viagens',
+ 'Compras pessoais','Tecnologia e serviços digitais','Família e dependentes',
+ 'Impostos e taxas','Encargos financeiros','Outros'];
+function migrar(valor){
+ if(macros.indexOf(valor)>=0)return valor;
+ var antigas={'Supermercado':1,'Compras':6,'Impostos':9,'Lazer':5,'Serviços digitais':7};
+ return Object.prototype.hasOwnProperty.call(antigas,valor)?macros[antigas[valor]]:'';
+}
+// Só usar MCC fornecido pela fonte, nunca deduzi-lo da descrição.
+var ramos={'5411':[1,'Supermercado'],'5812':[1,'Restaurante'],'5814':[1,'Alimentação rápida'],
+ '5912':[3,'Farmácia'],'5541':[2,'Combustível'],'4121':[2,'Táxi'],'7011':[5,'Hospedagem'],
+ '8011':[3,'Consulta médica'],'7832':[5,'Cinema'],'5995':[8,'Pet shop']};
+var base=[
+ [/^(?:iof|iptu|ipva)\b/,9,'Tributos'],
+ [/^(?:juros|multa por atraso|encargos financeiros)\b/,10,'Encargos'],
+ [/\b(?:amazon web services|aws emea)\b/,7,'Nuvem'],
+ [/\b(?:apple\.com\/bill|google play|openai|microsoft 365)\b/,7,'Serviços digitais'],
+ [/\b(?:netflix|spotify|disney plus|youtube premium|amazon prime video)\b/,7,'Streaming'],
+ [/\b(?:uber eats|ifood)\b/,1,'Delivery'],
+ [/\b(?:restaurante|pizzaria|padaria|lanchonete)\b/,1,'Refeições'],
+ [/\b(?:supermercado|hipermercado)\b/,1,'Supermercado'],
+ [/\b(?:uber trip|99pop|taxi)\b/,2,'Transporte individual'],
+ [/\b(?:estacionamento|pedagio)\b/,2,'Deslocamento'],
+ [/\b(?:farmacia|drogaria|drogasil)\b/,3,'Farmácia'],
+ [/\b(?:faculdade|universidade|colegio|udemy)\b/,4,'Ensino'],
+ [/\b(?:cinema|cinemark|hotel|airbnb)\b/,5,'Lazer e hospedagem'],
+ [/\b(?:pet shop|petz|cobasi)\b/,8,'Animais de estimação'],
+ [/^(?:condominio|aluguel residencial|energia eletrica)\b/,0,'Habitação'],
+ [/^(?:amazon(?:\.com)?(?:\.br)?|mercado livre|shopee)(?:$|[ *-])/,6,'Marketplace']
+];
+function classificar(nome,preferencia,historico,mcc){
+ var pessoal=migrar(preferencia),anterior=migrar(historico);
+ if(preferencia)return {cat:pessoal,origem:pessoal?'Regra pessoal':'Regra antiga sem equivalência. Escolha uma categoria.'};
+ if(anterior)return {cat:anterior,origem:'Histórico confirmado'};
+ var texto=chave(nome).replace(/[áàãâ]/g,'a').replace(/[éê]/g,'e').replace(/[í]/g,'i').replace(/[óôõ]/g,'o').replace(/[ú]/g,'u').replace(/ç/g,'c');
+ if(/estorno|parcelamento de fatura|pagamento de fatura|reversao/.test(texto))return {cat:'',origem:'Conferir natureza'};
+ var ramo=Object.prototype.hasOwnProperty.call(ramos,mcc)&&ramos[mcc];
+ for(var i=0;i<base.length;i++){
+  var regra=base[i];
+  if(!regra[0].test(texto))continue;
+  if(ramo&&regra[1]!==ramo[0]&&regra[1]!==9&&regra[1]!==10){
+   if(regra[2]==='Marketplace')break;
+   return {cat:'',origem:'Atividade e descrição divergentes'};
+  }
+  return {cat:macros[regra[1]],origem:'Sugestão local',detalhe:regra[2]};
+ }
+ if(ramo)return {cat:macros[ramo[0]],origem:'MCC',detalhe:ramo[1]};
+ return {cat:'',origem:'Sem correspondência segura'};
+}
+function chave(nome){
+ return nome.toLowerCase().replace(/\s*[-–]?\s*parcela\s+\d+\s*\/\s*\d+$/,'').trim().replace(/\s+/g,' ');
+}
+function centavos(s){
+ var m=/^(\d{1,10})(?:[,.](\d{1,2}))?$/.exec(s.trim());
+ return m?Number(m[1])*100+Number(((m[2]||'')+'00').slice(0,2)):null;
+}
+function selecionarParcela(x,parcela,aplicado){
+  var mesParcela=x.tipo==='Despesa'?aplicado:'';
+  if(parcela.dataset.mes!==mesParcela){
+   parcela.dataset.mes=mesParcela;
+   var opcoes=x.parcelas.filter(function(p){return p.mes===mesParcela});
+   x.exigeParcela=opcoes.length>0;
+   parcela.parentElement.hidden=!x.exigeParcela;
+   parcela.replaceChildren(new Option('Escolha uma opção',''),new Option('Registrar nova despesa','nova'));
+   opcoes.forEach(function(p){
+    var aviso=p.valor===x.v?'':' · Valor divergente · Cobrado '+dinheiro(x.v);
+    parcela.add(new Option(p.compra+' · '+p.posicao+'/'+p.quantidade+' · '+p.data+' · Provisório '+dinheiro(p.valor)+aviso,p.id));
+   });
+  }
+  x.parcela=x.exigeParcela?parcela.value:'';
+}
+function motivo(x){
+ if(x.acao==='Deixar de fora')return 'Fora da confirmação';
+ if(x.acao==='Manter pendente')return 'Pendente por escolha';
+ if(x.bloqueio)return 'Confira a diferença no subtotal acima.';
+ if(x.tipo==='Em revisão')return 'Confira a natureza.';
+ if(x.tipo==='Despesa'&&macros.indexOf(x.cat)<0)return 'Escolha uma categoria.';
+ if(x.exigeParcela&&!x.parcela)return 'Escolha uma parcela ou registre uma nova despesa.';
+ if(x.incompleto)return 'Complete ou limpe a comparação.';
+ if(x.comparando)return 'Comparação apenas para consulta. Limpe os campos para gravar uma nova linha.';
+ if(x.acao!=='Conferida'&&(x.duplicada||x.diverge))return 'Possível duplicidade ou valor divergente. Confira a linha.';
+ return '';
+}
+function resumir(linhas){
+ var r={prontas:[],pendentes:0,fora:0,total:0,pagamentos:0,transferencias:0,grupos:Object.create(null)};
+ linhas.forEach(function(x){
+  if(x.acao==='Deixar de fora'){r.fora++;return;}
+  if(motivo(x)){r.pendentes++;return;}
+  r.prontas.push(x.id);
+  if(x.tipo==='Pagamento de fatura'){r.pagamentos+=Math.abs(x.v);return;}
+  if(x.tipo==='Transferência'){r.transferencias+=Math.abs(x.v);return;}
+  var g=r.grupos[x.cat]||(r.grupos[x.cat]={n:0,total:0});
+  g.n++;g.total+=x.v;r.total+=x.v;
+ });
+ return r;
+}
+const q=s=>document.querySelector(s), dinheiro=n=>(n/100).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
+const mes=q('[type=month]'), arquivo=q('[type=file]');
+let linhas=[],aplicado='',filtro=null;
+function mostrar(f){
+ filtro=f;
+ q('#filtro').textContent=f===null?'':f.titulo;
+ q('#lista').replaceChildren();
+ for(const x of linhas)if(f&&f.aceita(x))q('#lista').append(x.el);
+ if(f&&!q('#lista').children.length)q('#filtro').textContent='Nenhuma linha neste filtro.';
+}
+q('#semcategoria').onclick=()=>mostrar({titulo:'Despesas sem categoria',aceita:x=>x.tipo==='Despesa'&&!x.cat&&x.acao!=='Deixar de fora'});
+q('#pendentes').onclick=()=>mostrar({titulo:'Pendências',aceita:x=>x.acao!=='Deixar de fora'&&!!motivo(x)});
+q('#todas').onclick=()=>mostrar({titulo:'Todas as movimentações',aceita:()=>true});
+q('#fechar').onclick=()=>mostrar(null);
+function atualizar(){
+ salvar();
+ const repeticoes=new Map();
+ for(const x of linhas)if(x.tipo==='Despesa'&&x.chave&&x.acao!=='Deixar de fora')
+  repeticoes.set(x.chave,(repeticoes.get(x.chave)||0)+1);
+ for(const x of linhas){
+  x.el.querySelector('.lote').hidden=x.tipo!=='Despesa'||!x.cat||x.acao==='Deixar de fora'||!(repeticoes.get(x.chave)>1);
+ }
+ const faltam=linhas.filter(x=>x.tipo==='Despesa'&&!x.cat&&x.acao!=='Deixar de fora').length;
+ q('#semcategoria').textContent='Sem categoria ('+faltam+')';
+ q('#semcategoria').disabled=!faltam;
+ const r=resumir(linhas);
+ q('#recibo').textContent='';
+ q('#contagem').textContent=r.prontas.length+' prontas · '+r.pendentes+' pendentes · '+r.fora+' de fora';
+ q('#total').textContent=dinheiro(r.total)+' em despesas prontas';
+ q('#grupos').replaceChildren();
+ for(const [cat,g] of Object.entries(r.grupos)){
+  const b=document.createElement('button'),s=document.createElement('strong');
+  s.textContent=dinheiro(g.total);b.append(cat+' ('+g.n+') › ',s);
+  b.onclick=()=>mostrar({titulo:cat,aceita:x=>!motivo(x)&&x.tipo==='Despesa'&&x.cat===cat});
+  q('#grupos').append(b);
+ }
+ q('#outros').textContent='Pagamentos prontos '+dinheiro(r.pagamentos)+' · Transferências prontas '+dinheiro(r.transferencias);
+ q('#confirmar').disabled=!aplicado||!r.prontas.length;
+ q('#confirmar').textContent=aplicado?'Confirmar no teste · '+r.prontas.length+' movimentações':'Aplique a competência para continuar';
+ q('#resultado').textContent=aplicado?'Competência aplicada à prévia: '+aplicado:'Confira e aplique o mês.';
+}
+let token='',expira;
+function limpar(){
+ clearTimeout(expira);linhas=[];mostrar(null);
+ q('section').hidden=q('main').hidden=true;
+ q('aside').replaceChildren();q('#grupos').replaceChildren();
+ q('#retomar').hidden=true;
+ for(const id of ['#total','#outros','#cobertura','#contagem','#resultado','#recibo'])q(id).textContent='';
+}
+function encerrar(){
+ limpar();token='';
+ try{sessionStorage.removeItem('ctune44')}catch{}
+}
+function recibo(r){
+ encerrar();
+ q('[role=status]').textContent='Banco de teste · '+r.gravadas+' gravadas · '+r.pendentes+' pendentes. Despesas de '+r.mes+': '+dinheiro(r.despesas)+' ('+r.quantidade+'). Reenvie o PDF para conferir.';
+}
+async function post(rota,pedido){
+ const r=await fetch(rota,{method:'POST',headers:{'X-ChatTune':'1'},body:JSON.stringify(pedido),signal:AbortSignal.timeout(15000)});
+ if(!r.ok)throw Error(String(r.status));
+ return r.json();
+}
+function salvar(){
+ if(!token||!linhas.length)return;
+ const escolhas=linhas.map(x=>({tipo:x.tipo,cat:x.cat,acao:x.acao,incompleto:x.comparando,parcela:x.parcela}));
+ try{sessionStorage.setItem('ctune44',JSON.stringify({token,escolhas,mes:aplicado}))}catch{}
+}
+q('#confirmar').onclick=async()=>{
+ const r=resumir(linhas);
+ if(!aplicado||!r.prontas.length||!token)return;
+ const pedido={token,mes:aplicado,linhas:r.prontas.map(i=>{
+  const x=linhas[i];return {id:i,tipo:x.tipo,cat:x.cat,conferiuGrupo:!x.bloqueio,parcela:x.parcela};
+ })};
+ q('main').inert=q('section').inert=q('aside').inert=true;
+ arquivo.disabled=true;q('#confirmar').disabled=true;
+ q('#recibo').textContent='Gravando no banco de teste…';
+ try{recibo(await post('/confirmar',pedido))}
+ catch(e){
+  if(e.message==='422'){
+   q('#recibo').textContent='Lote inválido ou alterado. Reenvie o PDF para conferir.';
+  }else{
+   q('main').hidden=q('section').hidden=q('aside').hidden=true;
+   await consultar();
+  }
+ }finally{
+  q('main').inert=q('section').inert=q('aside').inert=false;
+  arquivo.disabled=false;
+ }
+};
+function aplicarMes(valor){
+ aplicado=valor;
+ linhas.forEach(x=>x.sincronizar());
+ atualizar();
+}
+mes.oninput=()=>aplicarMes('');
+q('#mes').onclick=()=>{
+ if(mes.reportValidity()&&/^\d{4}-(0[1-9]|1[012])$/.test(mes.value)){aplicarMes(mes.value)}
+};
+async function montar(x){
+ const el=x.el=q('template').content.firstElementChild.cloneNode(true),c=s=>el.querySelector(s);
+ const parcela=c('.parcela');
+ const tipo=c('.tipo'),acao=c('.acao'),cat=c('.categoria'),regra=c('.regra'),lote=c('.lote');
+ c('small').textContent=x.data;c('strong').textContent=x.nome;c('b').textContent=dinheiro(x.v);
+ tipo.value=sugestao(x.nome,x.v);
+ if(x.v<0)tipo.options[1].disabled=true;
+ const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(x.chave));
+ const id='ctune:categoria:'+Array.from(new Uint8Array(bytes)).join('.');
+ function ler(){try{return localStorage.getItem(id)||''}catch{return ''}}
+ macros.forEach(m=>cat.add(new Option(m,m)));
+ let inicial=classificar(x.nome,ler(),x.historico,x.mcc);
+ cat.value=tipo.value==='Despesa'?inicial.cat:'';
+ x.automatica=!!cat.value;
+ x.detalhe=inicial.detalhe||'';
+ const semelhantes=()=>linhas.filter(y=>y!==x&&x.chave&&y.chave===x.chave&&y.tipo==='Despesa'&&y.acao!=='Deixar de fora');
+ function sincronizar(){
+  const nome=c('.nome').value.trim(),data=c('[type=date]').value,bruto=c('.valor').value;
+  const valor=centavos(bruto),ativo=!!(nome||data||bruto),dif=Math.abs(x.v)-valor;
+  Object.assign(x,{tipo:tipo.value,acao:acao.value,cat:cat.value.trim(),comparando:ativo,incompleto:ativo&&(!nome||!data||!valor),diverge:ativo&&dif!==0});
+  c('.comparacao').textContent=!ativo?'':x.incompleto?'Preencha descrição, data e valor positivo.':
+   'Vínculo proposto com '+nome+' · '+data+' · Registrado '+dinheiro(valor)+' · Diferença '+dinheiro(dif);
+  selecionarParcela(x,parcela,aplicado);
+  const escolha=x.parcelas.find(p=>p.id===x.parcela);
+  const resumo=c('.resumo-parcela');
+  resumo.classList.toggle('alerta',!!escolha&&escolha.valor!==x.v);
+  resumo.textContent=escolha?parcela.selectedOptions[0].text+
+   (escolha.valor===x.v?' · Cobrado '+dinheiro(x.v):''):'';
+  cat.disabled=x.tipo!=='Despesa';
+  if(cat.disabled)cat.value=x.cat='';
+  x.detalhe=x.cat===inicial.cat?(inicial.detalhe||''):'';
+  el.classList.toggle('fora',x.acao==='Deixar de fora');
+  c('.aviso').textContent=motivo(x)||'Pronta para confirmar';
+
+  regra.hidden=cat.disabled||!x.chave||(!x.cat&&!ler());
+  regra.textContent=ler()&&(!x.cat||migrar(ler())===x.cat)?'Esquecer regra':ler()?'Atualizar regra':'Lembrar categoria';
+  c('.origem').textContent=cat.disabled?'':x.cat&&migrar(ler())===x.cat?'Regra pessoal neste navegador':
+   x.cat===inicial.cat?[inicial.origem,x.detalhe].filter(Boolean).join(' · '):x.cat?'Escolha nesta revisão':'Sem categoria';
+ }
+ x.restaurar=v=>{
+  tipo.value=v.tipo;cat.value=v.cat;acao.value=v.incompleto?'Manter pendente':v.acao;
+  sincronizar();
+  if(x.exigeParcela&&v.parcela){parcela.value=v.parcela;sincronizar()}
+ };
+ x.sincronizar=sincronizar;
+ x.reler=()=>{inicial=classificar(x.nome,ler(),x.historico,x.mcc);sincronizar()};
+ x.categorizar=v=>{cat.value=v;sincronizar()};
+ el.oninput=e=>{
+  if(e.target!==acao&&acao.value==='Conferida')acao.value='Automática';
+  sincronizar();atualizar();
+ };
+ lote.onclick=()=>{
+  const outros=semelhantes();
+  if(confirm('Aplicar “'+x.cat+'” a mais '+outros.length+' despesas com a mesma descrição? Isso substitui as categorias atuais.')){
+   outros.forEach(y=>y.categorizar(x.cat));atualizar();
+  }
+ };
+ regra.onclick=()=>{
+  try{
+   if(migrar(ler())===x.cat||!x.cat){localStorage.removeItem(id);}
+   else if(confirm('Usar “'+x.cat+'” nas próximas leituras desta descrição neste navegador? A regra ficará disponível neste perfil.'))localStorage.setItem(id,x.cat);
+   linhas.filter(y=>y.chave===x.chave).forEach(y=>y.reler());
+  }catch{alert('Armazenamento indisponível. A edição continua válida nesta aba.')}
+ };
+ sincronizar();
+}
+async function abrir(d,salvo){
+ limpar();q('aside').hidden=false;token=d.token;
+ expira=setTimeout(()=>{encerrar();q('[role=status]').textContent='Revisão expirada. Reenvie o PDF.'},d.restante*1000);
+ if(!d.itens.length){
+  encerrar();q('[role=status]').textContent=d.confirmadas+' já confirmadas. Não há pendências.';return;
+ }
+ if(d.grupos.length!==d.itens.length)throw Error();
+ aplicado=mes.value=salvo?salvo.mes:(d.competencia||'');
+ mes.disabled=q('#mes').disabled=!!d.confirmadas;
+ q('[role=status]').textContent=d.confirmadas+' já confirmadas · '+d.itens.length+' em revisão · Fatura anterior '+dinheiro(d.anterior)+' · Total a pagar '+dinheiro(d.pagar);
+ const vistos=new Map();
+ linhas=d.itens.map(([data,nome,v],id)=>{
+  const grupo=d.grupos[id],k=JSON.stringify([data,chave(nome),v]);
+  const x={data,nome,v,id,grupo,parcelas:d.parcelas||[],chave:chave(nome),bloqueio:d.diferencas.some(a=>a[0]===grupo)};
+  if(vistos.has(k))x.duplicada=vistos.get(k).duplicada=true;
+  vistos.set(k,x);return x;
+ });
+ await Promise.all(linhas.map(montar));
+ linhas.forEach(x=>{
+  if(salvo&&salvo.escolhas[x.id])x.restaurar(salvo.escolhas[x.id]);
+  else x.sincronizar();
+ });
+ const despesas=linhas.filter(x=>x.tipo==='Despesa');
+ const n=despesas.filter(x=>x.automatica).length;
+ q('#cobertura').textContent='Na leitura, '+n+' de '+despesas.length+' despesas receberam categoria'+
+  (despesas.length?' ('+Math.round(100*n/despesas.length)+'%)':'')+'. A contagem inclui sugestões bloqueadas para revisão.';
+ for(const [grupo,soma,impresso] of d.diferencas){
+  const p=document.createElement('p'),b=document.createElement('button');
+  p.textContent=grupo+' · Soma '+dinheiro(soma)+' · Impresso '+dinheiro(impresso)+' · Diferença '+dinheiro(Math.abs(soma-impresso))+'. Nenhum ajuste automático.';
+  b.textContent='Conferi a diferença. Liberar grupo para revisão';
+  b.onclick=()=>{
+   const bloquear=!linhas.find(x=>x.grupo===grupo).bloqueio;
+   linhas.filter(x=>x.grupo===grupo).forEach(x=>{x.bloqueio=bloquear;x.sincronizar()});
+   b.textContent=bloquear?'Conferi a diferença. Liberar grupo para revisão':'Voltar a bloquear grupo';
+   atualizar();mostrar(filtro);
+  };
+  q('aside').append(p,b);
+ }
+ atualizar();q('section').hidden=q('main').hidden=false;
+}
+arquivo.onchange=async()=>{
+ const pdf=arquivo.files[0];if(!pdf)return;
+ arquivo.value='';arquivo.disabled=true;encerrar();
+ q('[role=status]').textContent='Lendo fatura…';
+ try{
+  const r=await fetch('/previa',{method:'POST',headers:{'X-ChatTune':'1'},body:pdf});
+  if(!r.ok)throw Error();
+  await abrir(await r.json());
+ }catch{q('[role=status]').textContent='Falha na leitura. Confira o PDF e a conexão.'}
+ finally{arquivo.disabled=false}
+};
+async function consultar(){
+ arquivo.disabled=true;q('#retomar').hidden=true;
+ try{
+  let salvo;
+  try{salvo=JSON.parse(sessionStorage.getItem('ctune44'))}catch{}
+  const d=await post('/estado',{token:token||salvo.token});
+  if(d.recibo)recibo(d.recibo);
+  else await abrir(d,salvo);
+ }catch(e){
+  if(e.message==='410'){
+   encerrar();q('[role=status]').textContent='Revisão indisponível ou expirada. Reenvie o arquivo para verificar.';
+  }else{
+   q('[role=status]').textContent='Resultado incerto. Consulte o estado antes de continuar.';
+   q('#retomar').hidden=false;
+  }
+ }finally{arquivo.disabled=false}
+}
+q('#retomar').onclick=consultar;
+try{if(sessionStorage.getItem('ctune44'))consultar()}catch{}
+</script></html>

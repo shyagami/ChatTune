@@ -1,8 +1,9 @@
 """Competência civil e livro local de operações confirmadas em BRL."""
 import sqlite3
+import json
 from enum import StrEnum
 from calendar import monthrange
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime
 
 
@@ -53,6 +54,9 @@ class Lancamento:
     created_at: datetime
     anterior: Dados | None = None
 
+    categoria: str = ""
+    descricao: str = ""
+
     def confirmar(self, oficial: Dados):
         if not isinstance(oficial, Dados):
             raise ValueError("Dados oficiais ausentes")
@@ -97,6 +101,45 @@ class Livro:
             ) STRICT
         """)
 
+        colunas = {r["name"] for r in self.db.execute("PRAGMA table_info(lancamentos)")}
+        for campo in ("categoria", "descricao"):
+            if campo not in colunas:
+                self.db.execute(f"ALTER TABLE lancamentos ADD COLUMN {campo} TEXT NOT NULL DEFAULT ''")
+        self.db.executescript("""
+            CREATE TABLE IF NOT EXISTS parcelas (
+                chave TEXT PRIMARY KEY, compra TEXT NOT NULL, posicao INTEGER NOT NULL,
+                quantidade INTEGER NOT NULL, origem TEXT UNIQUE,
+                UNIQUE(compra, posicao)
+            ) STRICT;
+            CREATE TABLE IF NOT EXISTS envios (id INTEGER PRIMARY KEY AUTOINCREMENT);
+            CREATE TABLE IF NOT EXISTS auditoria (
+                id INTEGER PRIMARY KEY, chave TEXT NOT NULL, envio INTEGER,
+                evento TEXT NOT NULL, instante TEXT NOT NULL,
+                antes TEXT NOT NULL, depois TEXT NOT NULL, ultimo_envio INTEGER NOT NULL
+            ) STRICT;
+            CREATE INDEX IF NOT EXISTS por_chave ON auditoria(chave,id);
+        """)
+
+    def novo_envio(self):
+        with self.db:
+            return self.db.execute("INSERT INTO envios DEFAULT VALUES").lastrowid
+
+    def _registrar(self, chave, evento, envio, antes):
+        def retrato(item):
+            return json.dumps(asdict(item), default=str, ensure_ascii=False)
+
+        depois = self.obter(chave)
+        self.db.execute("""
+            INSERT INTO auditoria(chave,evento,envio,instante,antes,depois,ultimo_envio)
+            VALUES (?,?,?,?,?,?,(SELECT coalesce(max(id),0) FROM envios))
+        """, (chave, evento, envio, datetime.now().astimezone().isoformat(),
+              retrato(antes), retrato(depois)))
+        return depois
+
+    def historico(self, chave):
+        return self.db.execute("SELECT * FROM auditoria WHERE chave=? ORDER BY id",
+                               (chave,)).fetchall()
+
     def __enter__(self):
         return self
 
@@ -114,23 +157,75 @@ class Livro:
         self.gravar_aceitos([(chave, dados)], created_at)
         return self.obter(chave)
 
-    def gravar_aceitos(self, linhas, created_at):
+    def gravar_compra(self, compra, dados, quantidade, criado):
+        from parcelas import parcelar
+
+        if not isinstance(compra, str) or not compra.strip():
+            raise ValueError("Identifique a compra")
+        itens = parcelar(dados, quantidade)
+        chaves = [f"parcela:{len(compra)}:{compra}:{i}" for i in range(1, quantidade + 1)]
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            for i, chave in enumerate(chaves, 1):
+                if self.destino(chave) != chave or self.db.execute(
+                        "SELECT 1 FROM lancamentos WHERE chave=?", (chave,)).fetchone():
+                    raise ValueError("Compra já registrada")
+                self.db.execute("INSERT INTO parcelas VALUES (?,?,?,?,NULL)",
+                                (chave, compra, i, quantidade))
+            self._inserir(zip(chaves, itens), criado)
+        return chaves
+
+    def candidatas(self, mes=None):
+        return self.db.execute("""
+            SELECT chave, compra, posicao, quantidade FROM parcelas JOIN lancamentos USING(chave)
+            WHERE (? IS NULL OR billing_month=?) AND valor_anterior IS NULL
+            ORDER BY compra, posicao
+        """, (mes, mes)).fetchall()
+
+    def destino(self, origem):
+        linha = self.db.execute("SELECT chave FROM parcelas WHERE origem=?", (origem,)).fetchone()
+        return linha[0] if linha else origem
+
+    def gravar_aceitos(self, linhas, created_at, *, detalhes=None, vinculos=(), envio=None):
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            self._inserir(linhas, created_at, detalhes)
+            for origem, chave, provisoria, dados in vinculos:
+                if self.destino(origem) != origem or self.db.execute(
+                        "SELECT 1 FROM lancamentos WHERE chave=?", (origem,)).fetchone():
+                    raise ValueError("Cobrança já registrada")
+                item = self.obter(chave)
+                if (item.anterior is not None or item.dados != provisoria
+                        or dados.billing_month != provisoria.billing_month):
+                    raise ValueError("Parcela alterada. Atualize a revisão")
+                if not self.db.execute("UPDATE parcelas SET origem=? WHERE chave=? AND origem IS NULL",
+                                       (origem, chave)).rowcount:
+                    raise ValueError("Parcela indisponível")
+                confirmado = self._confirmar(chave, dados, envio)
+                if detalhes is not None:
+                    categoria, descricao = detalhes[origem]
+                    self.db.execute("UPDATE lancamentos SET categoria=?, descricao=? WHERE chave=?",
+                                    (categoria, confirmado.descricao or descricao, chave))
+                    self._registrar(chave, "edicao", envio, confirmado)
+
+    def _inserir(self, linhas, created_at, detalhes=None):
         if not isinstance(created_at, datetime):
             raise ValueError("Carimbo inválido")
-        with self.db:
-            for chave, dados in linhas:
-                if not chave or not isinstance(dados, Dados):
-                    raise ValueError("Linha sem identificação ou pendente de revisão")
-                cursor = self.db.execute("""
-                    INSERT INTO lancamentos
-                    (chave,natureza,centavos,transaction_date,billing_month,created_at)
-                    VALUES (?,?,?,?,?,?) ON CONFLICT(chave) DO NOTHING
-                """, (chave, dados.natureza.value, dados.centavos,
-                      dados.transaction_date.isoformat(), dados.billing_month,
-                      created_at.isoformat()))
-                if not cursor.rowcount and self.obter(chave).dados != dados:
-                    raise ValueError("Conflito de lançamento exige revisão")
-
+        for chave, dados in linhas:
+            if not chave or not isinstance(dados, Dados):
+                raise ValueError("Linha sem identificação ou pendente de revisão")
+            if self.destino(chave) != chave:
+                raise ValueError("Cobrança já vinculada")
+            categoria, descricao = detalhes[chave] if detalhes is not None else ("", "")
+            cursor = self.db.execute("""
+                INSERT INTO lancamentos
+                (chave,natureza,centavos,transaction_date,billing_month,created_at,categoria,descricao)
+                VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(chave) DO NOTHING
+            """, (chave, dados.natureza.value, dados.centavos,
+                  dados.transaction_date.isoformat(), dados.billing_month,
+                  created_at.isoformat(), categoria, descricao))
+            if not cursor.rowcount and self.obter(chave).dados != dados:
+                raise ValueError("Conflito de lançamento exige revisão")
     def obter(self, chave):
         r = self.db.execute("SELECT * FROM lancamentos WHERE chave=?", (chave,)).fetchone()
         if not r:
@@ -142,21 +237,71 @@ class Livro:
         if r["valor_anterior"] is not None:
             anterior = Dados(natureza, r["valor_anterior"], date.fromisoformat(r["data_anterior"]),
                              r["mes_anterior"])
-        return Lancamento(atual, datetime.fromisoformat(r["created_at"]), anterior)
+        return Lancamento(atual, datetime.fromisoformat(r["created_at"]), anterior,
+                          r["categoria"], r["descricao"])
 
-    def confirmar(self, chave, oficial):
+    def validar_envio(self, chave, envio):
+        if type(envio) is not int or not self.db.execute(
+                "SELECT 1 FROM envios WHERE id=?", (envio,)).fetchone():
+            raise ValueError("Envio desconhecido")
+        limite = self.db.execute("""
+            SELECT max(ultimo_envio) FROM auditoria WHERE chave=? AND evento='reversao'
+        """, (chave,)).fetchone()[0]
+        if limite is not None and envio <= limite:
+            raise ValueError("Novo vínculo exige reenvio")
+
+    def confirmar(self, chave, oficial, envio):
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            return self._confirmar(chave, oficial, envio)
+
+    def _confirmar(self, chave, oficial, envio):
+        item = self.obter(chave)
+        self.validar_envio(chave, envio)
+        confirmado = item.confirmar(oficial)
+        if confirmado is not item:
+            self.db.execute("""
+                UPDATE lancamentos SET valor_anterior=centavos,
+                data_anterior=transaction_date, mes_anterior=billing_month,
+                centavos=?, transaction_date=?, billing_month=? WHERE chave=?
+            """, (oficial.centavos, oficial.transaction_date.isoformat(),
+                  oficial.billing_month, chave))
+            return self._registrar(chave, "confirmacao", envio, item)
+        return confirmado
+    def editar(self, chave, **campos):
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             item = self.obter(chave)
-            confirmado = item.confirmar(oficial)
-            if confirmado is not item:
-                self.db.execute("""
-                    UPDATE lancamentos SET valor_anterior=centavos,
-                    data_anterior=transaction_date, mes_anterior=billing_month,
-                    centavos=?, transaction_date=?, billing_month=? WHERE chave=?
-                """, (oficial.centavos, oficial.transaction_date.isoformat(),
-                      oficial.billing_month, chave))
-            return confirmado
+            if not campos or campos.keys() - {"categoria", "descricao"} or any(
+                    type(v) is not str for v in campos.values()):
+                raise ValueError("Edite somente categoria e descrição")
+            novo = replace(item, **campos)
+            self.db.execute("UPDATE lancamentos SET categoria=?, descricao=? WHERE chave=?",
+                            (novo.categoria, novo.descricao, chave))
+            return self._registrar(chave, "edicao", self._vinculo(chave), item)
+
+    def _vinculo(self, chave):
+        r = self.db.execute("""
+            SELECT evento,envio FROM auditoria WHERE chave=? AND evento!='edicao'
+            ORDER BY id DESC LIMIT 1
+        """, (chave,)).fetchone()
+        return r["envio"] if r and r["evento"] == "confirmacao" else None
+
+    def desfazer(self, chave):
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            item = self.obter(chave)
+            if item.anterior is None:
+                raise ValueError("Sem vínculo ativo")
+            envio = self._vinculo(chave)
+            self.db.execute("UPDATE parcelas SET origem=NULL WHERE chave=?", (chave,))
+            self.db.execute("""
+                UPDATE lancamentos SET centavos=valor_anterior,
+                    transaction_date=data_anterior, billing_month=mes_anterior,
+                    valor_anterior=NULL, data_anterior=NULL, mes_anterior=NULL
+                WHERE chave=?
+            """, (chave,))
+            return self._registrar(chave, "reversao", envio, item)
 
     def _totais(self, mes):
         receitas = despesas = quantidade = 0
