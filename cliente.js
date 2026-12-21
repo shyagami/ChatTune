@@ -48,6 +48,72 @@ function travar(msg) {
   el("tentar").hidden=true;
 }
 function dinheiro(n){return "R$ "+Math.floor(n/100)+","+("0"+n%100).slice(-2);}
+function encerrada(r){
+  if(r.estado!=="encerrado" || !valido("texto",r.mensagem)) return false;
+  el("detalhes").textContent="";
+  el("painel").hidden=true;
+  travar(r.mensagem);
+  atual.resultado=null;
+  return true;
+}
+function revisarEntrada(p){
+  var a=atual, campos={}, ocupado=false;
+  var nomes={descricao:"Descrição",valorCentavos:"Valor em centavos",data:"Data",
+             contaOuCartaoId:"Conta",categoriaId:"Categoria (opcional)"};
+  Object.keys(nomes).forEach(function(k){
+    var falta=p.faltantes.indexOf(k)>=0;
+    texto((falta?"Informe ":tem(p.sugestoes,k)?"Sugestão · ":"")+nomes[k]);
+    var input=campos[k]=texto("","input");
+    input.setAttribute && input.setAttribute("aria-label",nomes[k]);
+    input.name=k;
+    input.type=k==="data"?"date":k==="valorCentavos"?"number":"text";
+    input.value=tem(p.sugestoes,k)?String(p.sugestoes[k]):"";
+  });
+  function decidir(pedido){
+    if(a!==atual||ocupado) return;
+    pedido.versao=p.versao||0;
+    ocupado=true;
+    travar("Processando decisão…");
+    var x=new XMLHttpRequest();
+    x.open("POST","/decidir/"+a.id);
+    x.setRequestHeader("X-ChatTune","1");
+    x.onloadend=function(){
+      if(a!==atual)return;
+      if(x.status===409){consultar();return;}
+      if(x.status===422){
+        ocupado=false;
+        travar("Revise os campos e a compra selecionada.");
+        return;
+      }
+      if(x.status===200){
+        try{if(encerrada(JSON.parse(x.responseText)))return;}catch(e){}
+      }
+      consultar();
+    };
+    x.send(JSON.stringify(pedido));
+  }
+  p.possiveisDuplicados.forEach(function(r){
+    var aviso=p.sugestoes.valorCentavos!==r.valorCentavos?"Valor divergente":"Possível duplicidade";
+    texto(aviso+" · "+r.descricao+" · "+r.data+" · "+dinheiro(r.valorCentavos));
+    texto("Mesma compra","button").onclick=function(){
+      decidir({decisao:"mesma",candidato:r.lancamentoId});
+    };
+  });
+  texto("Confirmar nova compra","button").onclick=function(){
+    var dados={};
+    Object.keys(campos).forEach(function(k){
+      var v=campos[k].value.trim();
+      if(k==="categoriaId"&&!v&&!tem(p.sugestoes,k))return;
+      dados[k]=k==="valorCentavos"?Number(v):v;
+    });
+    if(!valido("Sugestoes",dados)||!dados.valorCentavos||dados.contaOuCartaoId!=="pix-local"){
+      travar("Informe descrição, data, valor positivo em centavos e conta pix-local.");
+      return;
+    }
+    decidir({decisao:"nova",correcoes:dados});
+  };
+  texto("Descartar revisão","button").onclick=function(){decidir({decisao:"fechar"});};
+}
 function mostrar(c) {
   var p=c.props;
   el("painel").hidden=false;
@@ -73,14 +139,7 @@ function mostrar(c) {
     el("confirmar").hidden=!atual.revisao;
     el("confirmar").disabled=!atual.revisao || pendente || !!p.requerConfirmacaoCompetencia;
   } else if(c.nome==="TransactionConfirmCard") {
-    p.faltantes.forEach(function(k){texto("Informe "+k); texto("","input").name=k;});
-    Object.keys(p.sugestoes).forEach(function(k){texto(k+" · "+p.sugestoes[k]);});
-    p.possiveisDuplicados.forEach(function(r){
-      texto(r.descricao+" · "+r.data+" · "+dinheiro(r.valorCentavos));
-      ["Mesma compra","Nova compra"].forEach(function(s){
-        var b=texto(s,"button"); b.onclick=function(){atual.escolha=[s,r.lancamentoId];};
-      });
-    });
+    revisarEntrada(p);
   } else if(c.nome==="MonthlyReportCard"){
     texto(p.competencia+" · Receitas "+dinheiro(p.receitasCentavos)+" · Despesas "+dinheiro(p.despesasCentavos));
     (p.divergencias||[]).forEach(function(r){
@@ -114,6 +173,7 @@ function consultar(){
       if(x.status!==200) throw Error();
       var r=JSON.parse(x.responseText);
       if(r.estado==="erro" && valido("erro",r.erro)) return falha(r.erro);
+      if(!a.lote && encerrada(r))return;
       conferir(r.componente);
       if(a.lote && r.estado==="processando"){
         if(r.componente.props.linhas.length) mostrar(r.componente);
@@ -121,7 +181,8 @@ function consultar(){
       }
       if(r.estado!=="concluido" && !(a.lote && r.estado==="revisao")) throw Error();
       a.revisao=r.estado==="revisao";
-      travar(a.revisao?"Revise o lote":"Resultado recuperado");
+      travar(r.componente.nome==="TransactionConfirmCard"?
+        "Revisão atualizada. Confira os dados antes de confirmar.":a.revisao?"Revise o lote":"Resultado recuperado");
       mostrar(r.componente);
     } catch(e){incerto();}
   };
@@ -141,7 +202,7 @@ function receber(t,v){
   if(t==="fim"){
     if(!atual.resultado) throw Error();
     atual.revisao=atual.rota==="lote";
-    travar(atual.revisao?"Revise o lote":"Concluído");
+    travar(atual.revisao?"Revise o lote":atual.resultado.nome==="TransactionConfirmCard"?"Revise a despesa":"Concluído");
     mostrar(atual.resultado);
     return true;
   }
@@ -178,6 +239,10 @@ function enviar(rota,corpo,id){
 }
 function iniciar(schema){
   tipos=schema;
+  el("avulsa").disabled=false;
+  el("avulsa").onclick=function(){
+    enviar("entrada",JSON.stringify({contaOuCartaoId:"pix-local"}),crypto.randomUUID().replace(/-/g,""));
+  };
   el("arquivo").onchange=function(){
     if(!this.files.length) return;
     var arquivo=this.files[0];

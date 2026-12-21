@@ -28,10 +28,10 @@ function iniciarTeste(schema){
   };
   document=documentMock;
   XMLHttpRequest=function(){
-    this.open=function(m){this.metodo=m;};
+    this.open=function(m,url){this.metodo=m;this.url=url;};
     this.setRequestHeader=function(){};
     this.getResponseHeader=function(){return "text/event-stream";};
-    this.send=function(){pedidos.push(this);};
+    this.send=function(body){this.body=body;pedidos.push(this);};
   };
   function ok(v,msg){if(!v) throw Error(msg);}
   function resposta(s,status){
@@ -44,7 +44,14 @@ function iniciarTeste(schema){
   ok(el("estado").textContent==="Preparando envio…","indicador");
   var card={nome:"TransactionConfirmCard",props:{interacaoId:"a",faltantes:["data"],sugestoes:{},possiveisDuplicados:[]}};
   resposta(evento("componente",card)+evento("fim",{}));
-  ok(filhos.pop().name==="data","campo");
+  function buscar(k,v){return filhos.filter(function(f){return f[k]===v;}).pop();}
+  ok(buscar("name","data").type==="date","campo");
+  buscar("textContent","Confirmar nova compra").onclick();
+  ok(pedidos.length===1,"campos obrigatórios");
+  buscar("textContent","Descartar revisão").onclick();
+  ok(pedidos[1].url==="/decidir/a" && JSON.parse(pedidos[1].body).decisao==="fechar","fechar");
+  resposta(JSON.stringify({estado:"encerrado",mensagem:"Revisão descartada."}));
+  ok(el("painel").hidden,"descarte");
   card.props.faltantes=["outro"];
   ok(!valido("componente",card),"enum");
   crypto={randomUUID:function(){return "b";}};
@@ -69,7 +76,7 @@ function iniciarTeste(schema){
   resposta("",404);
   ok(/histórico/.test(el("estado").textContent),"incerto");
   ok(el("painel")["data-component"]==="BatchReviewDrawer","lote");
-  ok(pedidos.map(function(x){return x.metodo;}).join()==="POST,POST,GET,GET,POST,GET","reenvio");
+  ok(pedidos.map(function(x){return x.metodo;}).join()==="POST,POST,POST,GET,GET,POST,GET","reenvio");
   [
     ["SilentToast",{mensagem:"OK",referenciaDesfazer:"a"}],
     ["GuardrailGateModal",{codigo:"ZERO",mensagem:"Confira"}],
@@ -84,6 +91,25 @@ function iniciarTeste(schema){
       ok(filhos[filhos.length-1].textContent==="R$ 100,00 · Em revisão R$ 101,00","divergência");
     }
   });
+  card.props.faltantes=["data"];
+  card.props.sugestoes={descricao:"Loja",valorCentavos:100,contaOuCartaoId:"pix-local"};
+  card.props.possiveisDuplicados=[{descricao:"Loja",valorCentavos:100,data:"2026-06-24",lancamentoId:"ref"}];
+  function abrirEntrada(){
+    enviar("entrada","{}","a");
+    resposta(evento("componente",card)+evento("fim",{}));
+  }
+  abrirEntrada();
+  buscar("textContent","Mesma compra").onclick();
+  var escolha=JSON.parse(pedidos[pedidos.length-1].body);
+  ok(escolha.decisao==="mesma" && escolha.candidato==="ref","mesma compra");
+  resposta(JSON.stringify({estado:"encerrado",mensagem:"Sem alteração."}));
+  abrirEntrada();
+  buscar("name","data").value="2026-06-24";
+  var confirmar=buscar("textContent","Confirmar nova compra"), antes=pedidos.length;
+  confirmar.onclick();confirmar.onclick();
+  escolha=JSON.parse(pedidos[antes].body);
+  ok(escolha.decisao==="nova" && escolha.correcoes.valorCentavos===100 && pedidos.length===antes+1,"nova compra");
+  resposta(JSON.stringify({estado:"encerrado",mensagem:"Gravada."}));
   capturas.forEach(function(c){
     enviar(c.rota,"",c.id);
     var x=pedidos[pedidos.length-1];

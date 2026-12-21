@@ -38,12 +38,15 @@ ou repetir a confirmação automaticamente.
   O DOM e XMLHttpRequest continuam simulados. Não há navegador nessa execução.
 - `python3 -B tests/check_sse.py --medir` registra em medicoes-sse.json cinco
   aquecimentos separados e 100 medições por cenário, uma requisição por vez.
+  Após D03, as datas das despesas Pix ficam separadas por quatro dias para medir
+  a gravação sem candidatos. As medições anteriores não cobrem essa mudança.
   O p95 é a 95ª observação ordenada das medições. Desde o início da leitura
   HTTP, o primeiro progresso do CSV de 40 linhas deve ter p95 ≤ 400 ms e a
   conclusão da entrada avulsa conhecida deve ter p95 < 200 ms.
 - `--concorrencia` habilita um teste separado com quatro requisições simultâneas
-  em cada rodada. Quatro IDs distintos devem produzir quatro gravações. Com
-  o mesmo ID, apenas uma gravação deve ocorrer, mantendo o estado concluído.
+  em cada rodada. Pela D03, quatro IDs distintos com a mesma despesa Pix
+  geram uma gravação e três revisões. Repetir o mesmo ID e os mesmos dados
+  devolve o resultado da interação sem nova gravação.
   O servidor serializa as operações. Os tempos deste teste não entram no p95.
 
 ## D06 — Inatividade do lote aprovada em 19/12/2026

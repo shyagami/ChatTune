@@ -109,7 +109,7 @@ class Real(unittest.TestCase):
             ("lote", CSV, "", "BatchReviewDrawer"),
             ("entrada", ENTRADA, "", "SilentToast"),
             ("lote", CSV, "invalido", "BatchReviewDrawer"),
-            ("entrada", ENTRADA, "queda", "SilentToast"),
+            ("entrada", ENTRADA, "queda", "TransactionConfirmCard"),
         ]:
             self.post(rota, corpo, modo)
             if modo == "queda":
@@ -118,7 +118,7 @@ class Real(unittest.TestCase):
                                  estado=self.estado() if modo else None))
         subprocess.run([sys.executable, "-B", str(ROOT/"tests/check_upload.py"), "--capturas"],
                        input=json.dumps(capturas), text=True, check=True, timeout=20)
-        self.assertEqual(self.quantidade(), 2)
+        self.assertEqual(self.quantidade(), 1)
 
     @unittest.skipUnless("--concorrencia" in sys.argv, "diagnóstico separado")
     def test_concorrencia(self):
@@ -134,14 +134,64 @@ class Real(unittest.TestCase):
 
         distintos = rodada([token_hex(16) for _ in range(4)])
         self.assertTrue(all("event: fim" in raw for raw in distintos))
-        self.assertEqual(self.quantidade(), 4)
+        self.assertEqual(sum("SilentToast" in raw for raw in distintos), 1)
+        self.assertEqual(sum("TransactionConfirmCard" in raw for raw in distintos), 3)
+        self.assertEqual(self.quantidade(), 1)
         self.id = token_hex(16)
-        with self.assertLogs("chattune.sse"):
-            repetidos = rodada([self.id]*4)
-        self.assertEqual(sum("event: fim" in raw for raw in repetidos), 1)
-        self.assertEqual(sum("event: erro" in raw for raw in repetidos), 3)
+        repetidos = rodada([self.id]*4)
+        self.assertEqual(sum("event: fim" in raw for raw in repetidos), 4)
+        self.assertEqual(sum("event: erro" in raw for raw in repetidos), 0)
         self.assertEqual(self.estado()["estado"], "concluido")
-        self.assertEqual(self.quantidade(), 5)
+        self.assertEqual(self.quantidade(), 1)
+
+    def test_decisao_avulsa(self):
+        def decidir(**pedido):
+            return self.http("POST", "/decidir/"+self.id, json.dumps(pedido))[0]
+
+        self.post("entrada", {})
+        self.assertEqual(decidir(decisao="fechar"), 200)
+        self.assertEqual(self.estado()["estado"], "encerrado")
+        self.assertNotIn(self.id, self.s.revisoes)
+        self.assertEqual(decidir(decisao="nova", correcoes=ENTRADA), 409)
+        self.assertEqual(self.quantidade(), 0)
+
+        self.post("entrada", {"contaOuCartaoId":"pix-local"})
+        self.assertEqual(decidir(decisao="nova"), 422)
+        self.assertEqual(decidir(decisao="nova", correcoes=ENTRADA), 200)
+        chave = "entrada:" + self.id
+        self.assertEqual(decidir(decisao="nova", correcoes=ENTRADA), 200)
+        self.assertEqual(self.quantidade(), 1)
+
+        card = self.post("entrada", ENTRADA)[-2][1]
+        self.assertEqual(card["props"]["possiveisDuplicados"][0]["lancamentoId"], chave)
+        self.assertEqual(decidir(decisao="mesma", candidato="outra"), 422)
+        self.assertEqual(decidir(decisao="mesma", candidato=chave), 200)
+        self.assertEqual(self.quantidade(), 1)
+        self.post("entrada", ENTRADA)
+        self.assertEqual(decidir(decisao="nova"), 200)
+        self.assertEqual(self.quantidade(), 2)
+
+    def test_revisao_atualizada_e_concorrencia(self):
+        self.post("entrada", ENTRADA)
+        self.post("entrada", {"contaOuCartaoId":"pix-local"})
+        rota = "/decidir/" + self.id
+        pedido = json.dumps(dict(decisao="nova", correcoes=ENTRADA))
+        for _ in range(2):
+            self.assertEqual(self.http("POST", rota, pedido)[0], 409)
+        self.assertEqual(self.quantidade(), 1)
+        props = self.estado()["componente"]["props"]
+        self.assertEqual(len(props["possiveisDuplicados"]), 1)
+        self.assertEqual(props["versao"], 1)
+        inicio = Barrier(4, timeout=5)
+        def enviar(_):
+            inicio.wait()
+            return self.http("POST", rota, json.dumps(dict(decisao="nova", versao=1)))
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            respostas = list(pool.map(enviar, range(4)))
+        self.assertEqual(len(set(respostas)), 1)
+        self.assertEqual(respostas[0][0], 200)
+        self.assertEqual(self.quantidade(), 2)
+        self.assertEqual(self.http("POST", rota, pedido)[0], 409)
 
     def test_fluxos(self):
         for rota, dados, nome in [
@@ -175,6 +225,8 @@ class Real(unittest.TestCase):
         self.assertEqual(self.post("confirmar",[linhas[-1]["linhaId"]],"queda",self.id),[])
         self.fila.get(timeout=3)
         self.assertTrue(lote.original.closed)
+        self.post("confirmar",[linhas[-1]["linhaId"]],ident=self.id)
+        self.assertEqual(self.quantidade(),40)
         self.assertEqual(self.estado()["estado"],"concluido")
         self.assertEqual(self.quantidade(),40)
         eventos=self.post("lote",CSV)
@@ -256,6 +308,9 @@ class Real(unittest.TestCase):
         for rota,dados,metrica in [("lote",CSV,"primeiro"),("entrada",ENTRADA,"completa")]:
             series=saida[rota]={"aquecimento":[],"medidas":[]}
             for i in range(105):
+                if rota == "entrada":
+                    from datetime import date, timedelta
+                    dados = dict(ENTRADA, data=(date(2024,1,1)+timedelta(days=4*i)).isoformat())
                 self.post(rota,dados)
                 m=self.medida
                 if rota=="lote":

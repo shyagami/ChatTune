@@ -47,4 +47,12 @@ Permanece em aberto o tratamento de parcelas antigas sem identificação de comp
 
 CTUNE-29 e CTUNE-31, cobertura parcial em tests/test_avulsa.py. O cenário começa com uma despesa de R$ 45,90 em 24/06/2026. A sugestão Pix da Padaria Sol vem sem data e a revisão recebe o candidato explicitamente. O cartão indica a data ausente. Fechar descarta a revisão sem escrita. A mesma compra mantém um lançamento e R$ 45,90. Uma nova compra com a data preenchida resulta em dois lançamentos e R$ 91,80. Repetir a confirmação na mesma revisão é rejeitado. Um candidato alterado exige nova consulta.
 
-O servidor SSE usa a montagem do cartão. A seleção de candidatos e a confirmação ainda não estão conectadas ao navegador. A identificação automática e a concorrência dependem de D03. A revisão de regras futuras da CTUNE-32 segue pendente. O fluxo local de nova compra cobre somente pix-local.
+No servidor local SSE, tests/upload.html abre a revisão pelo botão “Nova despesa Pix”. O cliente permite corrigir campos, descartar, confirmar nova compra ou selecionar um candidato fornecido pelo servidor. tests/check_upload.py simula a interação e verifica o bloqueio de clique duplo. tests/check_sse.py exercita a rota /decidir com SQLite temporário e busca de candidatos por conta. O descarte deixa zero despesas, a nova compra deixa uma, a repetição idêntica devolve o mesmo recibo, a mesma compra mantém uma e outra compra confirmada eleva o total a duas.
+
+### D03 • Busca de candidatos e concorrência
+
+D03 aprovada em 21/12/2026. O fluxo local de nova compra cobre a conta pix-local. A página local é independente da prévia de PDF na VPN.
+
+- tests/test_avulsa.py verifica os dois limites da janela de três dias na virada do ano, separação por conta, normalização do estabelecimento e divergência de valor. Se surgir outra compra enquanto a revisão está aberta, a confirmação devolve uma prévia atualizada.
+- python3 -B tests/check_sse.py --concorrencia verifica quatro confirmações simultâneas com uma só gravação e respostas iguais. Uma versão antiga da revisão recebe HTTP 409, inclusive na segunda tentativa. A confirmação do lote CSV também aceita a repetição do mesmo pedido após queda da conexão.
+- Os recibos de repetição são mantidos em memória durante a execução do servidor. Falta validar recuperação após reinício e cruzamento PDF/CSV. A revisão de regras futuras da CTUNE-32 segue pendente.
