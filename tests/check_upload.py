@@ -170,6 +170,15 @@ function iniciarTeste(schema){
   el("confirmar").onclick();
   var revisao=JSON.parse(pedidos[pedidos.length-1].body);
   ok(revisao.decisoes.a===0 && revisao.categorias.b==="Lanche","revisão enviada");
+  enviar("lote","","entradas");
+  var entradas={nome:"BatchReviewDrawer",props:{loteId:"entradas",quantidadeConfirmadas:0,
+    linhas:[{linhaId:"x",resumo:"Entrada",estado:"resolvida",categoria:"Outros",
+      opcoes:["Receita","Transferência entre contas próprias","Empréstimo"]}]}};
+  resposta(evento("componente",entradas)+evento("fim",{}));
+  var tipoEntrada=buscar("aria-label","Tipo de entrada");
+  tipoEntrada.value="2";tipoEntrada.onchange();
+  el("confirmar").onclick();
+  ok(JSON.parse(pedidos[pedidos.length-1].body).decisoes.x===2,"empréstimo recebido");
   capturas.forEach(function(c){
     enviar(c.rota,"",c.id);
     var x=pedidos[pedidos.length-1];

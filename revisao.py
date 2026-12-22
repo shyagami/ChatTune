@@ -1,5 +1,5 @@
 """Revisão local. O lote assume a posse do buffer de upload em memória."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from hashlib import sha256
 from avulsa import normalizar
 from datetime import date, datetime
@@ -12,7 +12,7 @@ from xml.etree import ElementTree
 from catalogo import Componente, montar
 from competencia import Dados, Livro, Natureza
 from importacao import Formato, Revisao, interpretar
-from conciliacao import opcoes
+from conciliacao import ENTRADAS, ROTULOS, opcoes
 
 
 @dataclass(frozen=True)
@@ -41,6 +41,8 @@ def linhas_ofx(original: BytesIO, conta: str, mes: str):
 
 
 def categoria_documento(nome, natureza):
+    if natureza == Natureza.EMPRESTIMO:
+        return "Empréstimos"
     if natureza == Natureza.PAGAMENTO:
         return "Pagamento de fatura"
     if natureza == Natureza.TRANSFERENCIA:
@@ -75,6 +77,7 @@ class Lote:
         self.pendentes = set()
         self.revisoes = {}
         self.por_indice = {}
+        self.entradas = {}
         self.resumos = []
         self.quantidade_confirmadas = 0
         try:
@@ -131,6 +134,9 @@ class Lote:
                 except KeyError:
                     self.aceitas[linha.chave] = resultado
                     if linha.conta:
+                        if formato == Formato.CSV_EXTRATO and origem[-1] > 0 and resultado.natureza in ENTRADAS:
+                            self.entradas[ident] = (resultado.natureza,) + tuple(
+                                tipo for tipo in ENTRADAS if tipo != resultado.natureza)
                         self.por_indice[ident] = linha.chave
                         self.origens[linha.chave] = origem
                         self.detalhes[linha.chave] = (categoria_documento(nome, resultado.natureza), nome)
@@ -142,7 +148,8 @@ class Lote:
                         if por_mes[mes]:
                             self.opcoes[indice] = (linha.chave, por_mes[mes])
                     reais, centavos = divmod(resultado.centavos, 100)
-                    resumo = f"{resultado.natureza.value} de R$ {reais},{centavos:02}"
+                    tipo = "Entrada" if ident in self.entradas else resultado.natureza.value
+                    resumo = f"{tipo} de R$ {reais},{centavos:02}"
                 else:
                     if existente.dados == resultado:
                         self.quantidade_confirmadas += 1
@@ -164,7 +171,7 @@ class Lote:
                     resumo = f"{sentido} de R$ {n//100},{n%100:02} · {resumo}"
                 resumo = f"{linha.data:%d/%m/%Y} · {nome} · {resumo}"
             if linha.campos.get("sugestao"):
-                sugestao = linha.campos["sugestao"].replace("_", " ")
+                sugestao = ROTULOS.get(linha.campos["sugestao"], linha.campos["sugestao"].replace("_", " "))
                 if isinstance(resultado, Revisao) and ident in self.revisoes and linha.campos["sugestao"] in self.revisoes[ident].opcoes:
                     resumo += f" · Sugestão — {sugestao}"
             if avancar:
@@ -182,6 +189,7 @@ class Lote:
         self.pendentes.clear()
         self.revisoes.clear()
         self.por_indice.clear()
+        self.entradas.clear()
         self.resumos.clear()
         self._timer.cancel()
 
@@ -235,7 +243,8 @@ class Lote:
                 return
             if self.colunas_sugeridas and conferiu_colunas is not True:
                 raise ValueError("Confira as colunas sugeridas antes de gravar")
-            decisoes = decisoes or {}
+            decisoes = dict(decisoes or {})
+            entradas = {i: decisoes.pop(i) for i in self.entradas.keys() & decisoes.keys()}
             if set(excluir) & decisoes.keys() or set(excluir) | decisoes.keys() != self.pendentes:
                 raise ValueError("Revise as pendências e marque as linhas a deixar de fora")
             escolhas = dict(escolhas or {})
@@ -244,6 +253,14 @@ class Lote:
             detalhes = self.detalhes.copy()
             revisadas = {}
             indices = self.por_indice.copy()
+            for ident, numero in entradas.items():
+                tipos = self.entradas[ident]
+                if type(numero) is not int or not 0 <= numero < len(tipos):
+                    raise ValueError("Tipo de entrada inválido")
+                chave = indices[ident]
+                linhas[chave] = replace(linhas[chave], natureza=tipos[numero])
+                nome = detalhes[chave][1]
+                detalhes[chave] = (categoria_documento(nome, tipos[numero]), nome)
             for ident, numero in decisoes.items():
                 pendencia = self.revisoes.get(ident)
                 if not pendencia or type(numero) is not int or not 0 <= numero < len(pendencia.opcoes):

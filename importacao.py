@@ -60,6 +60,9 @@ def interpretar(formato: Formato, campos: dict[str, str], data: date,
     if natureza == Natureza.PAGAMENTO:
         if not negativo:
             return Revisao("Pagamento com sinal divergente")
+    elif natureza == Natureza.EMPRESTIMO:
+        if formato == Formato.CSV_FATURA or negativo:
+            return Revisao("Empréstimo exige uma entrada bancária")
     elif natureza != Natureza.TRANSFERENCIA:
         esperada = Natureza.DESPESA if natureza == Natureza.TARIFA else natureza
         if esperada != inferida:

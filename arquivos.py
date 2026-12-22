@@ -291,6 +291,9 @@ def importar(raw, tipo, origem, mes="", *, mapa=None):
         campos = dict(valor=valor, descricao=nome, natureza=item["naturezaOrigem"] or "")
         if not normalizar(nome) or re.search(r"\b(?:pagamento de fatura|transferência|transferencia|pix entre contas)\b", nome, re.I):
             campos["natureza"] = "revisar"
+        if not cartao and centavos > 0 and "emprestimo" in normalizar(nome).split():
+            campos["natureza"] = "revisar"
+            campos["sugestao"] = "emprestimo"
         sugestao = item["naturezaSugerida"]
         if sugestao:
             campos["sugestao"] = sugestao

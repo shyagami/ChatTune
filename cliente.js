@@ -253,7 +253,21 @@ function central(c){
     }else{
       if(r.sugestao || r.categoria==="Outros")campo("small","Revisão opcional");
       campo("div",r.resumo);
-      if(r.categoria){
+      if(r.opcoes && r.opcoes.length){
+        escolha=campo("select","");
+        escolha.setAttribute("aria-label","Tipo de entrada");
+        r.opcoes.forEach(function(nome,i){
+          var opt=document.createElement("option");
+          opt.value=String(i);opt.textContent=nome;escolha.appendChild(opt);
+        });
+        escolha.value=String(a.decisoes[id]||0);
+        escolha.onchange=function(){
+          delete a.categorias[id];
+          a.decisoes[id]=Number(this.value);
+          mostrar(c);
+        };
+      }
+      if(r.categoria && !a.decisoes[id]){
         editar=campo("details","");
         var rotulo=document.createElement("summary");
         rotulo.textContent="Categoria · "+(a.categorias[id]||r.categoria);

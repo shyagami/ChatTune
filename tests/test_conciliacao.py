@@ -50,6 +50,23 @@ class Central(TestCase):
         lote = self.lote("2001-01-02,Padaria,-11.00")
         self.assertEqual(list(lote.revisoes["1"].opcoes), [Natureza.DESPESA])
 
+    def test_tipos_de_entrada(self):
+        raw = "2001-01-01,Deposito,10.00\n2001-01-02,Deposito,20.00\n2001-01-03,Deposito,30.00"
+        lote = self.lote(raw)
+        self.assertEqual(lote.entradas["1"], (Natureza.RECEITA, Natureza.TRANSFERENCIA, Natureza.EMPRESTIMO))
+        lote.confirmar([], self.agora, decisoes={"2":1, "3":2})
+        self.assertEqual(self.livro.relatorio("2001-01").receitas, 1000)
+        self.assertEqual(self.livro.resumo("2001-01"), (0, 0))
+        self.assertEqual(self.lote(raw).quantidade_confirmadas, 3)
+        self.assertEqual(self.livro.db.execute(
+            "SELECT natureza FROM lancamentos WHERE centavos=3000").fetchone()[0], "emprestimo")
+
+    def test_emprestimo_explicito(self):
+        lote = self.lote("2001-01-01,Crédito empréstimo,10.00")
+        self.assertIn("Empréstimo", lote.revisoes["1"].rotulos())
+        lote.confirmar([], self.agora, decisoes={"1":2})
+        self.assertEqual(self.livro.relatorio("2001-01").receitas, 0)
+
     def test_concorrencia_e_atomicidade(self):
         linha = "2001-01-01,Pagamento de fatura,-10.00"
         lote = self.lote(linha+"\n2001-01-02,Padaria,-9.00")

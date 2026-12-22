@@ -23,6 +23,7 @@ def competencia(transaction_date: date, meio: str, closing_day: int | None = Non
 
 class Natureza(StrEnum):
     RECEITA = "receita"
+    EMPRESTIMO = "emprestimo"
     DESPESA = "despesa"
     TRANSFERENCIA = "transferencia"
     PAGAMENTO = "pagamento_fatura"
@@ -90,7 +91,7 @@ class Livro:
             CREATE TABLE IF NOT EXISTS lancamentos (
                 chave TEXT PRIMARY KEY,
                 natureza TEXT NOT NULL CHECK (natureza IN
-                    ('receita','despesa','transferencia','pagamento_fatura','tarifa')),
+                    ('receita','despesa','transferencia','pagamento_fatura','tarifa','emprestimo')),
                 centavos INTEGER NOT NULL CHECK (centavos >= 0),
                 transaction_date TEXT NOT NULL,
                 billing_month TEXT NOT NULL,
@@ -101,6 +102,18 @@ class Livro:
             ) STRICT
         """)
 
+        # SQLite exige reconstrução da tabela para ampliar o CHECK de natureza.
+        esquema = self.db.execute("SELECT sql FROM sqlite_master WHERE name='lancamentos'").fetchone()[0]
+        if "'emprestimo'" not in esquema:
+            with self.db:
+                self.db.execute("BEGIN IMMEDIATE")
+                novo = esquema.replace("lancamentos", "lancamentos_novos", 1).replace(
+                    "'tarifa'", "'tarifa','emprestimo'", 1)
+                self.db.execute(novo)
+                self.db.execute("INSERT INTO lancamentos_novos SELECT * FROM lancamentos")
+                self.db.execute("DROP VIEW IF EXISTS lancamentos_ativos")
+                self.db.execute("DROP TABLE lancamentos")
+                self.db.execute("ALTER TABLE lancamentos_novos RENAME TO lancamentos")
         colunas = {r["name"] for r in self.db.execute("PRAGMA table_info(lancamentos)")}
         for campo in ("categoria", "descricao", "conta"):
             if campo not in colunas:

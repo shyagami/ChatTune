@@ -5,12 +5,15 @@ from datetime import date
 from competencia import Dados, Natureza
 from importacao import Formato
 
+ENTRADAS = (Natureza.RECEITA, Natureza.TRANSFERENCIA, Natureza.EMPRESTIMO)
+
 ROTULOS = {
     Natureza.PAGAMENTO: "Pagamento de fatura · sem nova despesa",
     Natureza.TRANSFERENCIA: "Transferência entre contas próprias",
     Natureza.DESPESA: "Despesa",
     Natureza.TARIFA: "Tarifa ou juros",
     Natureza.RECEITA: "Receita",
+    Natureza.EMPRESTIMO: "Empréstimo",
 }
 
 
@@ -31,13 +34,13 @@ def opcoes(livro, linha, formato, origem, previsto):
     valor = origem[-1]
     saida = valor > 0 if cartao else valor < 0
     tipos = []
-    if previsto:
+    if not cartao and valor > 0:
+        tipos = list(ENTRADAS)
+    elif previsto:
         tipos = [previsto.natureza]
     elif valor:
         if saida:
             tipos = [Natureza.DESPESA, Natureza.TARIFA]
-        elif not cartao:
-            tipos = [Natureza.RECEITA]
         if not cartao:
             tipos.append(Natureza.TRANSFERENCIA)
         if valor < 0:

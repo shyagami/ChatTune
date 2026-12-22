@@ -21,6 +21,7 @@ from time import monotonic_ns
 from avulsa import RevisaoAlterada, RevisaoAvulsa, faltantes, ler_texto_pix
 from catalogo import Componente as C
 from competencia import Livro
+from conciliacao import ROTULOS
 from contrato import diretiva, evento, valido
 from importacao import Formato, Revisao
 from revisao import Linha, Lote
@@ -341,7 +342,7 @@ class HTTP(BaseHTTPRequestHandler):
         if not valido("*texto", dados) or set(dados) - indices.keys():
             raise ValueError
         excluir = [indices[k] for k in dados]
-        total = lote.quantidade_confirmadas + len(lote.aceitas) + len(decisoes)
+        total = lote.quantidade_confirmadas + len(lote.aceitas) + len(decisoes.keys() - lote.entradas.keys())
         resultado = diretiva(C.LOTE, loteId=self.id, quantidadeConfirmadas=total, linhas=[])
         with Livro(self.server.banco) as livro:
             lote.confirmar(excluir, agora(), livro=livro, conferiu_colunas=conferiu,
@@ -411,6 +412,8 @@ class HTTP(BaseHTTPRequestHandler):
                     if ident in item.revisoes:
                         pendencia = item.revisoes[ident]
                         r["opcoes"] = pendencia.rotulos()
+                    if ident in item.entradas:
+                        r["opcoes"] = [ROTULOS[t] for t in item.entradas[ident]]
                     if ident in item.por_indice:
                         r["categoria"] = item.detalhes[item.por_indice[ident]][0]
                     if int(ident) in item.opcoes:
