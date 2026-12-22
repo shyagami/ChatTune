@@ -1,5 +1,6 @@
 """Adaptador HTTP local do MVP, uma operação financeira por vez."""
 import csv
+from comprovantes import comprovante, TIPOS
 from urllib.parse import unquote
 from arquivos import importar, ArquivoIncompativel
 from layout_local import sugerir_layout
@@ -78,6 +79,8 @@ class HTTP(BaseHTTPRequestHandler):
         self.wfile.write(corpo)
 
     def do_GET(self):
+        if self.path == "/?manual":
+            self.path = "/"
         if self.path in ("/", "/cliente.js", "/contrato.json"):
             caminho, tipo = {"/": ("tests/upload.html", "text/html"),
                              "/cliente.js": ("cliente.js", "text/javascript"),
@@ -230,14 +233,31 @@ class HTTP(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
+        self.pix = None
+        try:
+            tamanho = int(self.headers["Content-Length"])
+            if not 0 <= tamanho <= 12 * 1024**2:
+                raise ValueError
+            raw = self.rfile.read(tamanho)
+            if len(raw) != tamanho:
+                raise ValueError
+            tipo = self.headers.get("X-Documento")
+            if self.rota == "lote" and tipo in TIPOS:
+                if not self.server.inferencia.acquire(blocking=False):
+                    raise ArquivoIncompativel("Outra leitura em andamento. Tente novamente.")
+                try:
+                    self.pix = comprovante(raw, tipo, unquote(self.headers.get("X-Origem", "")))
+                    raw = b""
+                    self.inicio = monotonic_ns()
+                finally:
+                    self.server.inferencia.release()
+        except ArquivoIncompativel as erro:
+            self.emitir("componente", diretiva(C.VALIDACAO, codigo="ARQUIVO", mensagem=str(erro)))
+            return self.emitir("fim", {})
+        except Exception:
+            return self.falha()
         with self.server.operacao:
             try:
-                tamanho = int(self.headers["Content-Length"])
-                if not 0 <= tamanho <= 12 * 1024**2:
-                    raise ValueError
-                raw = self.rfile.read(tamanho)
-                if len(raw) != tamanho:
-                    raise ValueError
                 chave = (self.rota, self.id)
                 assinatura = sha256(raw).digest()
                 if chave in self.server.assinaturas:
@@ -303,20 +323,29 @@ class HTTP(BaseHTTPRequestHandler):
     def confirmar(self, dados):
         lote, indices = self.server.lotes[self.id]
         conferiu = False
-        if lote.colunas_sugeridas:
-            if not isinstance(dados, dict) or set(dados) != {"conferiuColunas", "excluir"}:
+        decisoes, categorias, escolhas = {}, {}, {}
+        if isinstance(dados, dict):
+            if dados.keys() - {"conferiuColunas", "excluir", "decisoes", "categorias"}:
                 raise ValueError
-            conferiu = dados["conferiuColunas"]
+            conferiu = dados.get("conferiuColunas", False)
+            categorias = {indices[k]: v for k, v in dados.get("categorias", {}).items()}
+            for k, numero in dados.get("decisoes", {}).items():
+                ident = indices[k]
+                if type(numero) is not int or numero < 0:
+                    raise ValueError
+                if int(ident) in lote.opcoes:
+                    escolhas[f"parcela_{lote.envio}_{ident}"] = ["nova" if numero == 0 else str(numero-1)]
+                else:
+                    decisoes[ident] = numero
             dados = dados["excluir"]
         if not valido("*texto", dados) or set(dados) - indices.keys():
             raise ValueError
         excluir = [indices[k] for k in dados]
-        if set(excluir) != lote.pendentes:
-            raise ValueError
-        total = lote.quantidade_confirmadas + len(lote.aceitas)
+        total = lote.quantidade_confirmadas + len(lote.aceitas) + len(decisoes)
         resultado = diretiva(C.LOTE, loteId=self.id, quantidadeConfirmadas=total, linhas=[])
         with Livro(self.server.banco) as livro:
-            lote.confirmar(excluir, agora(), livro=livro, conferiu_colunas=conferiu)
+            lote.confirmar(excluir, agora(), livro=livro, conferiu_colunas=conferiu,
+                           decisoes=decisoes, categorias=categorias, escolhas=escolhas)
         del self.server.lotes[self.id]
         return resultado
 
@@ -330,7 +359,9 @@ class HTTP(BaseHTTPRequestHandler):
             with Livro(self.server.banco) as livro:
                 tipo = self.headers.get("X-Documento")
                 layout = self.headers.get("X-Layout")
-                if tipo and (layout or not raw.startswith(b"cartao,id,data,competencia,descricao,valor")):
+                if self.pix:
+                    formato, registros = self.pix
+                elif tipo and (layout or not raw.startswith(b"cartao,id,data,competencia,descricao,valor")):
                     formato, registros = importar(raw, tipo, unquote(self.headers.get("X-Origem", "")),
                                                   self.headers.get("X-Competencia", ""),
                                                   mapa=json.loads(layout) if layout else None)
@@ -375,6 +406,20 @@ class HTTP(BaseHTTPRequestHandler):
             if item is None:
                 raise ValueError
             if isinstance(item, Lote):
+                for r in linhas:
+                    ident = indices[r["linhaId"]]
+                    if ident in item.revisoes:
+                        pendencia = item.revisoes[ident]
+                        r["opcoes"] = pendencia.rotulos()
+                    if ident in item.por_indice:
+                        r["categoria"] = item.detalhes[item.por_indice[ident]][0]
+                    if int(ident) in item.opcoes:
+                        _, candidatas = item.opcoes[int(ident)]
+                        r.update(estado="pendente", parcela=True, motivoRevisao="Confira a parcela",
+                                 opcoes=["Registrar como compra separada"] + [
+                                     f"Vincular à parcela {p['posicao']}/{p['quantidade']} · "
+                                     f"{d.transaction_date:%d/%m/%Y} · R$ {d.centavos//100},{d.centavos%100:02}"
+                                     for p, d in candidatas])
                 self.server.lotes[self.id] = item, indices
                 return diretiva(C.LOTE, loteId=self.id, quantidadeConfirmadas=total,
                                 linhas=linhas, conferirColunas=item.colunas_sugeridas)
@@ -390,6 +435,8 @@ class HTTP(BaseHTTPRequestHandler):
                 chave = token_hex(12)
                 indices[chave] = str(i)
                 r = dict(linhaId=chave, resumo=resumo, data=linha.data.isoformat())
+                if linha.campos.get("sugestao") and not isinstance(resultado, Revisao):
+                    r["sugestao"] = linha.campos["sugestao"].replace("_", " ")
                 if isinstance(resultado, Revisao):
                     r.update(estado="pendente", motivoRevisao=resultado.motivo)
                 else:

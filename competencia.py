@@ -111,6 +111,10 @@ class Livro:
                 chave TEXT PRIMARY KEY, conta TEXT NOT NULL, arquivo TEXT NOT NULL,
                 dia INTEGER NOT NULL, descricao TEXT NOT NULL, valor INTEGER NOT NULL
             ) STRICT;
+            CREATE TABLE IF NOT EXISTS conciliacoes (
+                origem TEXT PRIMARY KEY REFERENCES origens_documento(chave),
+                destino TEXT NOT NULL REFERENCES lancamentos(chave), envio INTEGER NOT NULL
+            ) STRICT;
             CREATE INDEX IF NOT EXISTS por_documento ON origens_documento(conta, dia);
             CREATE TABLE IF NOT EXISTS entradas_automaticas (
                 chave TEXT PRIMARY KEY REFERENCES lancamentos(chave),
@@ -202,8 +206,23 @@ class Livro:
         """, (mes, mes)).fetchall()
 
     def destino(self, origem):
-        linha = self.db.execute("SELECT chave FROM parcelas WHERE origem=?", (origem,)).fetchone()
+        linha = self.db.execute("""SELECT chave FROM parcelas WHERE origem=?
+            UNION ALL SELECT destino FROM conciliacoes WHERE origem=?""", (origem, origem)).fetchone()
         return linha[0] if linha else origem
+
+    def correspondencias(self, origem, pagamentos=False):
+        conta, arquivo, dia, descricao, valor = origem
+        return tuple(tuple(r) for r in self.db.execute("""
+            SELECT DISTINCT l.chave, l.natureza, l.centavos, l.transaction_date, l.descricao
+            FROM origens_documento o
+            LEFT JOIN conciliacoes c ON c.origem=o.chave
+            LEFT JOIN parcelas p ON p.origem=o.chave
+            JOIN lancamentos_ativos l ON l.chave=coalesce(c.destino,p.chave,o.chave)
+            WHERE o.arquivo!=? AND o.dia BETWEEN ? AND ? AND
+                ((o.conta=? AND (o.descricao=? OR o.valor=?)) OR
+                 (? AND l.natureza='pagamento_fatura' AND l.centavos=?))
+            ORDER BY l.chave
+        """, (arquivo, dia-3, dia+3, conta, descricao, valor, pagamentos, abs(valor))))
 
     def possivel_repeticao(self, origem):
         conta, arquivo, dia, descricao, valor = origem
@@ -213,15 +232,24 @@ class Livro:
         """, (conta, arquivo, dia-3, dia+3, descricao, valor)).fetchone() is not None
 
     def gravar_aceitos(self, linhas, created_at, *, detalhes=None, vinculos=(), envio=None,
-                       origens=None):
+                       origens=None, revisadas=None):
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
+            revisadas = revisadas or {}
+            for chave, (pendencia, destino) in revisadas.items():
+                pagamentos = Natureza.PAGAMENTO.value in pendencia.opcoes
+                if (self.correspondencias(pendencia.origem, pagamentos) != pendencia.candidatos
+                        or self.db.execute("SELECT 1 FROM origens_documento WHERE chave=?", (chave,)).fetchone()):
+                    raise ValueError("Os registros mudaram. Atualize a revisão.")
             if origens:
                 for chave, origem in origens.items():
-                    if self.possivel_repeticao(origem):
+                    if chave not in revisadas and self.possivel_repeticao(origem):
                         raise ValueError("Outra importação foi confirmada. Reabra a prévia")
                     self.db.execute("INSERT OR IGNORE INTO origens_documento VALUES (?,?,?,?,?,?)",
                                     (chave, *origem))
+            for chave, (_, destino) in revisadas.items():
+                if destino:
+                    self.db.execute("INSERT INTO conciliacoes VALUES (?,?,?)", (chave, destino, envio))
             self._inserir(linhas, created_at, detalhes)
             for origem, chave, provisoria, dados in vinculos:
                 if self.destino(origem) != origem or self.db.execute(

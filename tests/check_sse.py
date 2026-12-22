@@ -258,6 +258,25 @@ class Real(unittest.TestCase):
             self.assertEqual(total(), 4590)
         self.assertEqual(self.post("entrada", entrada)[-2][1]["nome"], "SilentToast")
 
+    def test_central_importacao(self):
+        def carregar():
+            self.id = token_hex(16)
+            raw = b"data,descricao,valor\n2001-01-03,Pagamento de fatura,-10.00\n2001-01-01,Padaria,-10.00"
+            _, _, corpo = self.http("POST", "/lote/"+self.id, raw,
+                                     {"X-Documento":"extrato","X-Origem":"Teste"})
+            self.assertIn("event: fim", corpo)
+            self.fila.get(timeout=3)
+            return self.estado()["componente"]["props"]
+        a,b = carregar()["linhas"]
+        self.assertIn("Pagamento de fatura", a["opcoes"][0])
+        self.assertEqual(b["categoria"], "Alimentação")
+        pedido = {"excluir": [], "decisoes": {a["linhaId"]:0}, "categorias": {b["linhaId"]:"Lanche"}}
+        self.post("confirmar", pedido, ident=self.id)
+        self.assertEqual(self.quantidade(), 2)
+        self.assertEqual(carregar()["quantidadeConfirmadas"], 2)
+        with Livro(self.banco) as livro:
+            self.assertEqual(livro.resumo("2001-01"), (1000,1))
+
     def test_colunas_sugeridas(self):
         ident = token_hex(16)
         raw = b"Merchant name BR,Posted date local,Transaction amount BRL,Running balance\nLoja,2026-06-12,-19.90,400.00\n"

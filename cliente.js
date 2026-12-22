@@ -1,7 +1,7 @@
 "use strict";
 var titulos = {
   SilentToast:"Lançamento registrado", TransactionConfirmCard:"Revise o lançamento",
-  BatchReviewDrawer:"Revise o lote", GuardrailGateModal:"Validação necessária",
+  BatchReviewDrawer:"Movimentações encontradas", GuardrailGateModal:"Validação necessária",
   MonthlyReportCard:"Relatório mensal"
 };
 var tipos, atual;
@@ -184,6 +184,105 @@ function mostrarGravacao(p){
     x.send(JSON.stringify({referenciaDesfazer:p.referenciaDesfazer}));
   };
 }
+function central(c){
+  var p=c.props, a=atual, pendentes=0, faltam=0, sugestoes=0;
+  var pix=["pagamento","recebimento"].indexOf(el("documento").value)>=0;
+  a.decisoes=a.decisoes||Object.create(null);
+  a.categorias=a.categorias||Object.create(null);
+  if(!a.revisao){
+    if(a.rota==="confirmar" && !p.linhas.length){
+      el("titulo").textContent="Revisão concluída";
+      texto("Movimentações reconhecidas ou confirmadas: "+p.quantidadeConfirmadas);
+    }else if(p.linhas.length)texto(p.linhas[p.linhas.length-1].resumo);
+    return;
+  }
+  if(!p.linhas.length){
+    el("titulo").textContent="Documento já importado";
+    texto("Nenhuma movimentação nova encontrada.");
+    return;
+  }
+  p.linhas.forEach(function(r){
+    if(r.estado==="pendente"){
+      pendentes++;
+      if(!a.fora[r.linhaId] && !tem(a.decisoes,r.linhaId))faltam++;
+    }else if(r.sugestao || r.categoria==="Outros")sugestoes++;
+  });
+  el("titulo").textContent=faltam?"Confira as pendências":"Tudo pronto para confirmar";
+  if(p.quantidadeConfirmadas)texto(p.quantidadeConfirmadas+" já confirmadas anteriormente");
+  texto((p.linhas.length-pendentes-sugestoes)+" identificadas · "+sugestoes+" para revisão opcional · "+faltam+" pendentes");
+  if(pendentes && pendentes<p.linhas.length){
+    texto(a.todas?"Mostrar só pendências":"Ver todas as movimentações","button").onclick=function(){
+      a.todas=!a.todas;mostrar(c);
+    };
+  }
+  p.linhas.forEach(function(r){
+    var id=r.linhaId, escolha, editar;
+    if(pendentes && !a.todas && r.estado!=="pendente")return;
+    var bloco=texto("","article");
+    function campo(tag,valor){
+      var node=document.createElement(tag);
+      node.textContent=valor;
+      bloco.appendChild(node);
+      return node;
+    }
+    if(r.estado==="pendente" && r.opcoes && r.opcoes.length){
+      campo("strong",a.fora[id]?"Fora da importação":tem(a.decisoes,id)?"Escolha feita":"Revisão necessária");
+      campo("div",r.resumo);
+      escolha=campo("select","");
+      escolha.setAttribute("aria-label","Escolha o tratamento para "+r.resumo);
+      function opcao(nome,valor){
+        var opt=document.createElement("option");
+        opt.textContent=nome;opt.value=valor;escolha.appendChild(opt);
+      }
+      opcao("Escolha uma opção","");
+      r.opcoes.forEach(function(nome,i){opcao(nome,String(i));});
+      if(!r.parcela)opcao("Deixar de fora","fora");
+      escolha.value=a.fora[id]?"fora":tem(a.decisoes,id)?String(a.decisoes[id]):"";
+      escolha.onchange=function(){
+        delete a.fora[id];delete a.decisoes[id];
+        if(this.value==="fora")a.fora[id]=true;
+        else if(this.value!=="")a.decisoes[id]=Number(this.value);
+        mostrar(c);
+      };
+    }else if(r.estado==="pendente"){
+      texto(r.resumo);
+      texto(a.fora[id]?"Trazer de volta à revisão":"Deixar de fora","button").onclick=function(){
+        if(a.fora[id])delete a.fora[id];else a.fora[id]=true;
+        mostrar(c);
+      };
+    }else{
+      if(r.sugestao || r.categoria==="Outros")campo("small","Revisão opcional");
+      campo("div",r.resumo);
+      if(r.categoria){
+        editar=campo("details","");
+        var rotulo=document.createElement("summary");
+        rotulo.textContent="Categoria · "+(a.categorias[id]||r.categoria);
+        editar.appendChild(rotulo);
+        var entrada=document.createElement("input");
+        entrada.setAttribute("aria-label","Alterar categoria");
+        entrada.maxLength=48;entrada.value=a.categorias[id]||r.categoria;
+        entrada.oninput=function(){
+          var v=this.value.trim();
+          if(v && v!==r.categoria)a.categorias[id]=v;else delete a.categorias[id];
+          rotulo.textContent="Categoria · "+(v||r.categoria);
+        };
+        editar.appendChild(entrada);
+      }
+    }
+  });
+  a.conferirColunas=!!p.conferirColunas;
+  if(a.conferirColunas){
+    texto(pix?"Confira a data, o valor e o sentido do Pix.":"Confira as datas, descrições e valores com o original.");
+    texto(pix?(a.conferiu?"Rever Pix":"Conferi o Pix"):(a.conferiu?"Rever colunas":"Conferi as colunas"),"button").onclick=function(){
+      a.conferiu=!a.conferiu;mostrar(c);
+    };
+  }
+  var confirmar=el("confirmar"), fora=Object.keys(a.fora).length;
+  confirmar.hidden=false;
+  confirmar.textContent=fora===p.linhas.length?"Concluir sem importar":fora?"Confirmar · "+fora+" de fora":"Confirmar";
+  confirmar.disabled=!!faltam || !!p.requerConfirmacaoCompetencia || (a.conferirColunas && !a.conferiu);
+}
+
 function mostrar(c) {
   var p=c.props;
   el("painel").hidden=false;
@@ -192,31 +291,7 @@ function mostrar(c) {
   el("detalhes").textContent="";
   el("confirmar").hidden=true;
   if (c.nome==="BatchReviewDrawer") {
-    texto("Já confirmadas: "+p.quantidadeConfirmadas);
-    var pendente=false;
-    p.linhas.forEach(function(r){
-      var id=r.linhaId;
-      texto(r.resumo);
-      if(r.estado==="pendente" && !atual.fora[id]) pendente=true;
-      if(atual.revisao && r.estado==="pendente"){
-        texto(atual.fora[id]?"Trazer de volta à revisão":"Deixar de fora","button").onclick=function(){
-          if(!atual.revisao) return;
-          if(atual.fora[id]) delete atual.fora[id]; else atual.fora[id]=true;
-          mostrar(c);
-        };
-      }
-    });
-    el("confirmar").hidden=!atual.revisao;
-    atual.conferirColunas=!!p.conferirColunas;
-    if(atual.revisao && atual.conferirColunas){
-      texto("A IA local identificou as colunas deste arquivo. Compare datas, descrições e valores com o original.");
-      texto(atual.conferiu?"Rever colunas":"Conferi as colunas","button").onclick=function(){
-        atual.conferiu=!atual.conferiu;
-        mostrar(c);
-      };
-    }
-    el("confirmar").disabled=!atual.revisao || pendente || !!p.requerConfirmacaoCompetencia ||
-      (atual.conferirColunas && !atual.conferiu);
+    central(c);
   } else if(c.nome==="SilentToast"){
     mostrarGravacao(p);
   } else if(c.nome==="TransactionConfirmCard") {
@@ -263,7 +338,7 @@ function consultar(){
       if(r.estado!=="concluido" && !(a.lote && r.estado==="revisao")) throw Error();
       a.revisao=r.estado==="revisao";
       travar(r.componente.nome==="TransactionConfirmCard"?
-        "Revisão atualizada. Confira os dados antes de confirmar.":a.revisao?"Revise o lote":"Resultado recuperado");
+        "Revisão atualizada. Confira os dados antes de confirmar.":a.revisao?"Movimentações encontradas":"Resultado recuperado");
       mostrar(r.componente);
     } catch(e){incerto();}
   };
@@ -283,8 +358,14 @@ function receber(t,v){
   if(t==="fim"){
     if(!atual.resultado) throw Error();
     atual.revisao=atual.rota==="lote" && atual.resultado.nome==="BatchReviewDrawer";
-    travar(atual.revisao?"Revise o lote":atual.resultado.nome==="TransactionConfirmCard"?"Revise a despesa":"Concluído");
+    travar(atual.revisao?"Movimentações encontradas":atual.resultado.nome==="TransactionConfirmCard"?"Revise a despesa":"Concluído");
     mostrar(atual.resultado);
+    if(atual.tabela && atual.resultado.nome==="GuardrailGateModal" &&
+       /cabeçalho|colunas/i.test(atual.resultado.props.mensagem)){
+      texto("Tentar identificar as colunas automaticamente","button").onclick=function(){
+        analisarLayout(atual.tabela,crypto.randomUUID().replace(/-/g,""));
+      };
+    }
     return true;
   }
   return false;
@@ -292,6 +373,7 @@ function receber(t,v){
 function enviar(rota,corpo,id,mapa){
   var a=atual={rota:rota,id:id,lote:rota==="lote"||rota==="confirmar",revisao:false,
                linhas:Object.create(null),fora:Object.create(null)};
+  if(rota==="lote" && !mapa && /\.(csv|xlsx)$/i.test(corpo.name||"")) a.tabela=corpo;
   travar("Preparando envio…");
   if(rota!=="confirmar") el("painel").hidden=true;
   var x=new XMLHttpRequest(), pos=0, encerrado=false;
@@ -332,7 +414,7 @@ function analisarLayout(arquivo,id){
   x.open("POST","/layout");
   x.timeout=75000;
   x.setRequestHeader("X-ChatTune","1");
-  var controles=["documento","origem","competencia","arquivo","usarLLM"];
+  var controles=["documento","origem","competencia","arquivo"];
   function bloquear(v){controles.forEach(function(k){el(k).disabled=v;});}
   bloquear(true);
   x.onloadend=function(){
@@ -364,27 +446,50 @@ function iniciar(schema){
   el("avulsa").onclick=function(){
     enviar("entrada",JSON.stringify({contaOuCartaoId:"pix-local"}),crypto.randomUUID().replace(/-/g,""));
   };
+  var arquivo;
+  if(typeof location!=="undefined" && location.search==="?manual"){
+    el("importar").hidden=true;
+    el("manual").hidden=false;
+    el("alternar").href="/";
+    el("alternar").textContent="Importar documento";
+  }
+  function comprovante(){
+    return ["pagamento","recebimento"].indexOf(el("documento").value)>=0;
+  }
   el("documento").onchange=function(){
+    arquivo=null;
+    el("envio").hidden=!this.value;
+    el("dependencias").hidden=true;
     el("mesDocumento").hidden=this.value!=="fatura";
+    el("arquivo").accept=comprovante()?".png,.jpg,.jpeg,.pdf":".csv,.ofx,.pdf,.xlsx,.zip";
+    el("rotuloArquivo").textContent=comprovante()?"Selecione um Pix em PNG, JPG ou PDF":"Selecione um PDF, Excel (.xlsx), CSV, OFX ou ZIP";
   };
   el("arquivo").onchange=function(){
     if(!this.files.length) return;
-    var arquivo=this.files[0];
+    arquivo=this.files[0];
     this.value="";
-    if(el("documento").value && (!el("origem").value.trim() ||
-        (el("documento").value==="fatura" && !el("competencia").value))){
-      travar("Informe o apelido e, para faturas, a competência. Depois selecione o arquivo.");
+    el("dependencias").hidden=false;
+    if(el("origem").value.trim() && (el("documento").value!=="fatura" || el("competencia").value)) el("continuar").onclick();
+  };
+  el("continuar").onclick=function(){
+    if(!arquivo || !el("origem").value.trim() ||
+       (el("documento").value==="fatura" && !el("competencia").value)){
+      travar("Informe o apelido e, para faturas, o mês.");
       return;
     }
-    var id=crypto.randomUUID().replace(/-/g,"");
-    if(el("usarLLM").checked)analisarLayout(arquivo,id);
-    else enviar("lote",arquivo,id);
+    el("importar").hidden=true;
+    el("novo").hidden=false;
+    enviar("lote",arquivo,crypto.randomUUID().replace(/-/g,""));
+    arquivo=null;
   };
   el("tentar").onclick=consultar;
   el("confirmar").onclick=function(){
     if(atual.revisao&&!this.disabled){
       var excluir=Object.keys(atual.fora);
       var pedido=atual.conferirColunas?{conferiuColunas:atual.conferiu,excluir:excluir}:excluir;
+      if(Object.keys(atual.decisoes).length || Object.keys(atual.categorias).length){
+        pedido={excluir:excluir,conferiuColunas:!!atual.conferiu,decisoes:atual.decisoes,categorias:atual.categorias};
+      }
       enviar("confirmar",JSON.stringify(pedido),atual.id);
     }
   };

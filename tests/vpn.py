@@ -55,6 +55,8 @@ if __name__ == "__main__":
         banco_pdf.write_bytes(Path("inicial.db").read_bytes())
     pdf.lotes = pdf.Lotes(banco_pdf, permitido)
     banco = Path("/tmp/teste.db")
+    if not banco.exists() and Path("importacao.db").is_file():
+        banco.write_bytes(Path("importacao.db").read_bytes())
     with Livro(banco):
         pass
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)

@@ -2,19 +2,38 @@
 <html lang="pt-BR">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ChatTune · Homologação</title>
-<style>body{font:1rem/1.55 system-ui;max-width:46rem;margin:3rem auto;padding:1rem;color:#163747}*{box-sizing:border-box}section,p,code{overflow-wrap:anywhere}button,input,select{max-width:100%;font:inherit;padding:.45rem;margin:.4rem}button{color:white;background:#12635a;border:0;border-radius:.35rem}button:disabled{background:#777}output,section{display:block;padding:1rem;background:#edf6f5;margin:1rem 0}[hidden]{display:none}</style>
-<h1>ChatTune</h1>
-<p>Homologação · Banco temporário compartilhado entre dispositivos.</p>
-<a href="/pdf">Abrir a revisão de parcelas do PDF de referência</a>
-<section><h2>Importar movimentações</h2>
-<label>Documento <select id="documento"><option value="fatura">Fatura de cartão</option><option value="extrato">Extrato</option></select></label>
-<label>Apelido da conta ou cartão <input id="origem" required maxlength="64" placeholder="Ex. Cartão principal"></label>
-<label id="mesDocumento">Competência da fatura <input type="month" id="competencia"></label>
-<p>Use o mesmo apelido para comparar arquivos da mesma origem. Evite números de conta e cartão.</p>
-<label><input type="checkbox" id="usarLLM"> Interpretar tabela desconhecida com LLM local</label>
-<p>Para CSV, XLSX ou PDF com cabeçalho e uma movimentação por linha. Confira as colunas sugeridas antes de confirmar.</p>
-<label>CSV, OFX, PDF, XLSX ou ZIP com um arquivo sem senha <input type="file" id="arquivo" accept=".csv,.ofx,.pdf,.xlsx,.zip"></label></section>
+<title>ChatTune · Importar</title>
+<style>
+*{box-sizing:border-box}body{font:1rem/1.55 system-ui;margin:auto;padding:clamp(1rem,5vw,3rem);max-width:48rem;color:#173734;background:#f4f7f6}
+nav{display:flex;justify-content:space-between;align-items:center}nav strong{font-size:1.3rem}a{color:#12635a}
+section,form{background:white;border:1px solid #dce7e4;border-radius:1rem;padding:clamp(1rem,4vw,2rem);margin:1rem 0;overflow-wrap:anywhere}
+h1,h2{margin-top:0;line-height:1.2;font-size:1.45rem}button,input,select{font:inherit;padding:.8rem;max-width:100%;border:1px solid #9eb9b4;border-radius:.65rem;margin:.4rem 0}
+input,select,label{display:block;width:100%}button{background:#10655b;color:white;cursor:pointer;border:none}button:disabled{opacity:.55}
+#detalhes p{border-bottom:1px solid #dce7e4;padding-bottom:.8rem}output{display:block}small{color:#536862}#confirmar{width:100%}[hidden]{display:none}
+article{padding:1rem 0;border-top:1px solid #dce7e4}
+article strong{color:#8b4908}article:empty{display:none}summary{cursor:pointer;color:#10655b;padding:.5rem 0}
+#confirmar{position:sticky;bottom:.6rem;box-shadow:0 2px 10px #17373424}
+</style>
+<nav><strong>ChatTune</strong><a id="alternar" href="/?manual">Lançamento manual</a></nav>
+<p><small>Ambiente de teste · Dados temporários</small></p>
+<section id="importar">
+<h1>Que documento você quer importar?</h1>
+<select aria-label="Tipo de documento" id="documento">
+<option value="">Escolha o documento</option>
+<option value="extrato">Extrato bancário</option>
+<option value="fatura">Fatura de cartão</option>
+<option value="pagamento">Comprovante de pagamento</option>
+<option value="recebimento">Comprovante de recebimento</option>
+</select>
+<div id="envio" hidden>
+<label id="rotuloArquivo" for="arquivo"></label><input type="file" id="arquivo">
+<div id="dependencias" hidden>
+<label id="mesDocumento">Mês da fatura <input type="month" id="competencia"></label>
+<label>Qual conta ou cartão? <input id="origem" maxlength="64" placeholder="Ex. Principal"></label>
+<small>Use o mesmo apelido para reconhecer duplicatas. Evite dados pessoais.</small>
+<button id="continuar">Continuar</button>
+</div></div></section>
+<div id="manual" hidden>
 <button id="avulsa" disabled>Nova despesa Pix</button>
 <form id="rapida">
 <label>Entrada rápida Pix <input required id="textoPix" placeholder="Padaria Sol | 45,90 | 24/06/2026 | Pix"></label>
@@ -22,10 +41,11 @@
 <p>Use estabelecimento | valor em reais | dia/mês/ano | Pix. Exemplo de entrada</p>
 <code>Padaria Sol | 45,90 | 24/06/2026 | Pix</code>
 <p>Somente regras com gravação automática ativa permitem registrar sem revisão.</p>
-</form>
+</form></div>
 <output role="status" id="estado"></output>
 <button id="tentar" hidden>Consultar novamente</button>
 <section id="painel" hidden><h2 id="titulo"></h2><div id="detalhes"></div></section>
-<button id="confirmar" disabled hidden>Confirmar linhas aceitas</button>
+<button id="confirmar" disabled hidden>Confirmar</button>
+<p><a id="novo" hidden href="/">Importar outro documento</a></p>
 <script src="/cliente.js"></script>
 </html>

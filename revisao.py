@@ -12,6 +12,7 @@ from xml.etree import ElementTree
 from catalogo import Componente, montar
 from competencia import Dados, Livro, Natureza
 from importacao import Formato, Revisao, interpretar
+from conciliacao import opcoes
 
 
 @dataclass(frozen=True)
@@ -39,6 +40,25 @@ def linhas_ofx(original: BytesIO, conta: str, mes: str):
         yield Linha(f"ofx:{len(conta)}:{conta}:{identidade}", campos, dia, mes)
 
 
+def categoria_documento(nome, natureza):
+    if natureza == Natureza.PAGAMENTO:
+        return "Pagamento de fatura"
+    if natureza == Natureza.TRANSFERENCIA:
+        return "Transferências"
+    if natureza == Natureza.TARIFA:
+        return "Tarifas"
+    palavras = set(normalizar(nome).split())
+    for categoria, termos in (
+        ("Alimentação", "mercado supermercado padaria restaurante lanchonete"),
+        ("Transporte", "uber taxi metro onibus estacionamento"),
+        ("Saúde", "farmacia drogaria hospital"),
+        ("Moradia", "aluguel condominio"),
+    ):
+        if palavras.intersection(termos.split()):
+            return categoria
+    return "Outros"
+
+
 class Lote:
     def __init__(self, livro: Livro, original: BytesIO, formato: Formato, linhas, *,
                  relogio=monotonic, agendar=Timer, avancar=None):
@@ -53,6 +73,8 @@ class Lote:
         self.detalhes = {}
         self.opcoes = {}
         self.pendentes = set()
+        self.revisoes = {}
+        self.por_indice = {}
         self.resumos = []
         self.quantidade_confirmadas = 0
         try:
@@ -76,26 +98,43 @@ class Lote:
             if linha.campos.get("colunas") == "sugeridas":
                 self.colunas_sugeridas = True
             resultado = interpretar(formato, linha.campos, linha.data, linha.mes)
-            if linha.conta and isinstance(resultado, Dados):
+            ident = str(indice)
+            if linha.conta:
                 nome = linha.campos["descricao"]
                 digest = sha256(normalizar(nome).encode()).hexdigest()
                 origem = (linha.conta, linha.arquivo, linha.data.toordinal(), digest,
                           int(linha.campos["valor"].replace(".", "")))
-                anterior = livro.db.execute("SELECT descricao FROM origens_documento WHERE chave=?",
+                anterior = livro.db.execute("SELECT conta,arquivo,dia,descricao,valor FROM origens_documento WHERE chave=?",
                                             (linha.chave,)).fetchone()
-                if anterior and anterior[0] != digest:
-                    resultado = Revisao("Identificador repetido com descrição diferente")
-                elif not anterior and livro.possivel_repeticao(origem):
-                    resultado = Revisao("Possível duplicidade com outro documento desta conta")
+                if anterior:
+                    registrado = livro.obter(livro.destino(linha.chave)).dados
+                    if (tuple(anterior) == origem and registrado.centavos == abs(origem[-1])
+                            and (formato != Formato.CSV_FATURA or registrado.natureza == Natureza.PAGAMENTO
+                                 or registrado.billing_month == linha.mes)):
+                        self.quantidade_confirmadas += 1
+                        if avancar:
+                            avancar(indice, linha, None, None)
+                        continue
+                    if tuple(anterior)[2:] != origem[2:] or isinstance(resultado, Revisao):
+                        resultado = Revisao("Identificador já utilizado com dados divergentes")
+                else:
+                    previsto = resultado if isinstance(resultado, Dados) else None
+                    if livro.possivel_repeticao(origem):
+                        resultado = Revisao("Possível duplicidade com outro documento desta conta")
+                    if isinstance(resultado, Revisao):
+                        self.revisoes[ident] = opcoes(livro, linha, formato, origem, previsto)
+                        if resultado.motivo == "Natureza não reconhecida":
+                            resultado = Revisao("Como devemos classificar esta movimentação?")
             if isinstance(resultado, Dados):
                 try:
                     existente = livro.obter(livro.destino(linha.chave))
                 except KeyError:
                     self.aceitas[linha.chave] = resultado
                     if linha.conta:
+                        self.por_indice[ident] = linha.chave
                         self.origens[linha.chave] = origem
-                        self.detalhes[linha.chave] = ("", nome)
-                    if resultado.natureza == Natureza.DESPESA:
+                        self.detalhes[linha.chave] = (categoria_documento(nome, resultado.natureza), nome)
+                    if resultado.natureza == Natureza.DESPESA and (not linha.conta or formato == Formato.CSV_FATURA):
                         mes = resultado.billing_month
                         if mes not in por_mes:
                             por_mes[mes] = [(r, livro.obter(r["chave"]).dados)
@@ -116,10 +155,18 @@ class Lote:
                 self.pendentes.add(str(indice))
                 resumo = f"Revisão necessária — {resultado.motivo}"
             if linha.conta:
-                resumo = f"{linha.data:%d/%m/%Y} · {linha.campos['descricao']} · {linha.campos['valor']} · {resumo}"
+                n = abs(origem[-1])
+                if isinstance(resultado, Revisao):
+                    if formato == Formato.CSV_FATURA:
+                        sentido = "Crédito na fatura" if origem[-1] < 0 else "Cobrança na fatura"
+                    else:
+                        sentido = "Saída" if origem[-1] < 0 else "Entrada"
+                    resumo = f"{sentido} de R$ {n//100},{n%100:02} · {resumo}"
+                resumo = f"{linha.data:%d/%m/%Y} · {nome} · {resumo}"
             if linha.campos.get("sugestao"):
                 sugestao = linha.campos["sugestao"].replace("_", " ")
-                resumo += f" · Sugestão da IA local — {sugestao}"
+                if isinstance(resultado, Revisao) and ident in self.revisoes and linha.campos["sugestao"] in self.revisoes[ident].opcoes:
+                    resumo += f" · Sugestão — {sugestao}"
             if avancar:
                 avancar(indice, linha, resultado, resumo)
             self.resumos.append(f"Linha {indice} — {resumo}")
@@ -133,6 +180,8 @@ class Lote:
         self.detalhes.clear()
         self.opcoes.clear()
         self.pendentes.clear()
+        self.revisoes.clear()
+        self.por_indice.clear()
         self.resumos.clear()
         self._timer.cancel()
 
@@ -178,7 +227,7 @@ class Lote:
         return (f'<form method="post">{painel}{controles}'
                 f'<button>Confirmar linhas aceitas ({len(self.aceitas)})</button></form>')
 
-    def confirmar(self, excluir: list[str], criado: datetime, *, livro=None, escolhas=None, conferiu_colunas=False):
+    def confirmar(self, excluir: list[str], criado: datetime, *, livro=None, escolhas=None, conferiu_colunas=False, decisoes=None, categorias=None):
         """Recebe os valores do campo excluir do formulário da prévia."""
         with self._lock:
             self._validar()
@@ -186,10 +235,33 @@ class Lote:
                 return
             if self.colunas_sugeridas and conferiu_colunas is not True:
                 raise ValueError("Confira as colunas sugeridas antes de gravar")
-            if set(excluir) != self.pendentes:
+            decisoes = decisoes or {}
+            if set(excluir) & decisoes.keys() or set(excluir) | decisoes.keys() != self.pendentes:
                 raise ValueError("Revise as pendências e marque as linhas a deixar de fora")
             escolhas = dict(escolhas or {})
             linhas = self.aceitas.copy()
+            origens = self.origens.copy()
+            detalhes = self.detalhes.copy()
+            revisadas = {}
+            indices = self.por_indice.copy()
+            for ident, numero in decisoes.items():
+                pendencia = self.revisoes.get(ident)
+                if not pendencia or type(numero) is not int or not 0 <= numero < len(pendencia.opcoes):
+                    raise ValueError("Escolha indisponível")
+                _, dados, destino = list(pendencia.opcoes.values())[numero]
+                chave = pendencia.chave
+                revisadas[chave] = (pendencia, destino)
+                origens[chave] = pendencia.origem
+                if dados:
+                    linhas[chave] = dados
+                    indices[ident] = chave
+                    nome = pendencia.nome
+                    detalhes[chave] = (categoria_documento(nome, dados.natureza), nome)
+            for ident, categoria in (categorias or {}).items():
+                if ident not in indices or not isinstance(categoria, str) or not 1 <= len(categoria.strip()) <= 48:
+                    raise ValueError("Categoria inválida")
+                chave = indices[ident]
+                detalhes[chave] = (categoria.strip(), detalhes[chave][1])
             vinculos = []
             for indice, (origem, candidatas) in self.opcoes.items():
                 valor = escolhas.pop(f"parcela_{self.envio}_{indice}", [])
@@ -204,8 +276,8 @@ class Lote:
             if escolhas:
                 raise ValueError("Opção desconhecida")
             (livro or self.livro).gravar_aceitos(linhas.items(), criado, vinculos=vinculos,
-                                                envio=self.envio, origens=self.origens,
-                                                detalhes=self.detalhes or None)
+                                                envio=self.envio, origens=origens, revisadas=revisadas,
+                                                detalhes=detalhes or None)
             self._descartar()
             self.confirmado = True
 

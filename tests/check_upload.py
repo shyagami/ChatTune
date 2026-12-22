@@ -155,6 +155,21 @@ function iniciarTeste(schema){
   ok(!el("confirmar").disabled,"confirmação após conferência");
   el("confirmar").onclick();
   ok(JSON.parse(pedidos[pedidos.length-1].body).conferiuColunas===true,"conferência enviada");
+  enviar("lote","","central");
+  var centralTeste={nome:"BatchReviewDrawer",props:{loteId:"central",quantidadeConfirmadas:0,
+    linhas:[{linhaId:"a",resumo:"Pagamento",estado:"pendente",opcoes:["Pagamento de fatura"]},
+      {linhaId:"b",resumo:"Compra",estado:"resolvida",categoria:"Outros"}]}};
+  resposta(evento("componente",centralTeste)+evento("fim",{}));
+  ok(el("confirmar").disabled,"pendência bloqueia");
+  var tratamento=buscar("aria-label","Escolha o tratamento para Pagamento");
+  tratamento.value="0";tratamento.onchange();
+  ok(!el("confirmar").disabled,"decisão libera confirmação");
+  buscar("textContent","Ver todas as movimentações").onclick();
+  var categoria=buscar("aria-label","Alterar categoria");
+  categoria.value="Lanche";categoria.oninput();
+  el("confirmar").onclick();
+  var revisao=JSON.parse(pedidos[pedidos.length-1].body);
+  ok(revisao.decisoes.a===0 && revisao.categorias.b==="Lanche","revisão enviada");
   capturas.forEach(function(c){
     enviar(c.rota,"",c.id);
     var x=pedidos[pedidos.length-1];
