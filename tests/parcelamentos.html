@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="pt-BR">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ChatTune · Parcelamentos</title>
+<style>
+*{box-sizing:border-box}body{font:1rem/1.5 system-ui;margin:auto;padding:1rem;max-width:46rem;color:#173734;background:#f4f7f6}
+a{color:#10655b}form,section{background:white;border:1px solid #dce7e4;padding:1rem;border-radius:1rem;margin:1rem 0}
+h1{font-size:1.6rem}button,input,select{font:inherit;width:100%;padding:.8rem;border:1px solid #9eb9b4;border-radius:.6rem;margin:.4rem 0 .8rem}
+button{background:#10655b;color:white;cursor:pointer}li{padding:.5rem 0;border-bottom:1px solid #dce7e4}
+</style>
+<a href="/">← Importar documento</a>
+<h1>Parcelamentos</h1>
+<p>As parcelas já vinculadas à fatura mantêm seus valores. A diferença de centavos fica na primeira parcela livre.</p>
+<output id="aviso" role="status"></output>
+<form id="edicao" hidden>
+<label>Compra<select id="compra"></select></label>
+<label>Total da compra (R$)<input id="total" inputmode="decimal" required pattern="[0-9]+([,.][0-9]{1,2})?"></label>
+<label>Número de parcelas<input id="numero" type="number" min="1" max="999" required></label>
+<button>Calcular prévia</button>
+</form>
+<section id="painel" hidden>
+<h2>Confira as mudanças</h2>
+<ol id="valores"></ol>
+<p id="remocao"></p>
+<button id="salvar">Confirmar alteração</button>
+</section>
+<script>
+const el=id=>document.getElementById(id);
+const moeda=n=>(n/100).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
+let compras=[],proposta,sequencia=0;
+async function enviar(dados){
+  const r=await fetch('/parcelamentos',{method:'POST',headers:{'X-ChatTune':'1','Content-Type':'application/json'},body:JSON.stringify(dados)});
+  const resposta=await r.json();
+  if(!r.ok)throw Error(resposta.erro);
+  return resposta;
+}
+function limpar(){
+  sequencia++;
+  proposta=null;
+  el('painel').hidden=true;
+  el('aviso').textContent='';
+}
+function selecionar(){
+  limpar();
+  const item=compras[el('compra').value];
+  el('total').value=(item.total/100).toFixed(2).replace('.',',');
+  el('numero').value=item.quantidade;
+}
+async function carregar(){
+  compras=await enviar({});
+  if(!compras.length){el('aviso').textContent='Ainda não há compras parceladas cadastradas.';return;}
+  compras.forEach((c,i)=>el('compra').add(new Option(c.compra+' · '+moeda(c.total)+(c.banco==='referencia'?' · Fatura de referência':''),i)));
+  selecionar();
+  el('edicao').hidden=false;
+  if(location.search==='?salvo')el('aviso').textContent='Alteração confirmada.';
+}
+el('compra').onchange=selecionar;
+el('edicao').oninput=limpar;
+el('edicao').onsubmit=async e=>{
+  e.preventDefault();limpar();
+  const atual=sequencia;
+  const {compra,banco}=compras[el('compra').value];
+  const [reais,centavos='']=el('total').value.split(/[,.]/);
+  const pedido={compra,banco,total:Number(reais+centavos.padEnd(2,'0')),quantidade:Number(el('numero').value)};
+  try{
+    const r=await enviar(pedido);
+    if(atual!==sequencia)return;
+    proposta={...pedido,versao:r.versao};
+    el('valores').textContent='';
+    r.previa.forEach(p=>{
+      const li=document.createElement('li');
+      li.textContent=p.mes+' · '+(p.anterior===null?'Nova · ':p.anterior===p.valor?'':moeda(p.anterior)+' → ')+moeda(p.valor)+(p.vinculada?' · Vinculada':'');
+      el('valores').appendChild(li);
+    });
+    el('remocao').textContent=r.removidas?'Parcelas finais a remover: '+r.removidas:'';
+    el('painel').hidden=false;
+  }catch(err){if(atual===sequencia)el('aviso').textContent=err.message;}
+};
+el('salvar').onclick=async()=>{
+  if(!proposta)return;
+  const pedido=proposta;
+  limpar();
+  el('edicao').hidden=true;
+  try{await enviar(pedido);location.replace('/parcelamentos?salvo');}
+  catch(err){el('edicao').hidden=false;el('aviso').textContent=err.message;}
+};
+carregar().catch(()=>el('aviso').textContent='Não foi possível carregar as compras.');
+</script>
+</html>

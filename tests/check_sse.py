@@ -258,6 +258,27 @@ class Real(unittest.TestCase):
             self.assertEqual(total(), 4590)
         self.assertEqual(self.post("entrada", entrada)[-2][1]["nome"], "SilentToast")
 
+    def test_edicao_parcelamento(self):
+        from datetime import datetime, date
+        from competencia import Dados, Natureza
+        with Livro(self.banco) as livro:
+            compra = Dados(Natureza.DESPESA, 30000, date(2001,1,1), "2001-01")
+            livro.gravar_compra("Teste", compra, 3, datetime.now())
+        self.assertEqual(self.http("GET", "/parcelamentos")[0], 200)
+        def enviar(dados, esperado=200):
+            status, _, raw = self.http("POST", "/parcelamentos", json.dumps(dados))
+            self.assertEqual(status, esperado)
+            return json.loads(raw)
+        self.assertEqual(enviar({})[0]["total"], 30000)
+        pedido = dict(compra="Teste", banco="principal", total=20001, quantidade=2)
+        previa = enviar(pedido)
+        self.assertEqual(previa["previa"][0]["valor"], 10001)
+        self.assertEqual(enviar({})[0]["total"], 30000)
+        pedido["versao"] = previa["versao"]
+        self.assertTrue(enviar(pedido)["confirmado"])
+        enviar(pedido, 422)
+        self.assertEqual(enviar({})[0]["total"], 20001)
+
     def test_central_importacao(self):
         def carregar():
             self.id = token_hex(16)

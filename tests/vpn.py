@@ -29,6 +29,9 @@ trava_pdf = Lock()
 class Teste(HTTP):
     responder = pdf.Previa.responder
 
+    def bancos_parcelas(self):
+        return {**super().bancos_parcelas(), "referencia": pdf.lotes.banco}
+
     def do_POST(self):
         if self.path in ("/previa", "/confirmar", "/estado"):
             with trava_pdf:

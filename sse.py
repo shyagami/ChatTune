@@ -1,5 +1,6 @@
 """Adaptador HTTP local do MVP, uma operação financeira por vez."""
 import csv
+import edicao_parcelas
 from comprovantes import comprovante, TIPOS
 from urllib.parse import unquote
 from arquivos import importar, ArquivoIncompativel
@@ -80,6 +81,8 @@ class HTTP(BaseHTTPRequestHandler):
         self.wfile.write(corpo)
 
     def do_GET(self):
+        if self.path in ("/parcelamentos", "/parcelamentos?salvo"):
+            return self.resposta("text/html; charset=utf-8", (BASE/"tests/parcelamentos.html").read_bytes())
         if self.path == "/?manual":
             self.path = "/"
         if self.path in ("/", "/cliente.js", "/contrato.json"):
@@ -215,7 +218,34 @@ class HTTP(BaseHTTPRequestHandler):
             self.server.inferencia.release()
         self.resposta("application/json", json.dumps(mapa).encode())
 
+    def bancos_parcelas(self):
+        return {"principal": self.server.banco}
+
+    def parcelamentos(self):
+        try:
+            tamanho = int(self.headers["Content-Length"])
+            if not 0 < tamanho <= 16384:
+                raise ValueError
+            dados = json.loads(self.rfile.read(tamanho))
+            bancos = self.bancos_parcelas()
+            if dados == {}:
+                resultado = []
+                for nome, banco in bancos.items():
+                    with Livro(banco) as livro:
+                        resultado.extend(dict(item, banco=nome) for item in edicao_parcelas.listar(livro))
+            else:
+                banco = bancos[dados.pop("banco")]
+                with Livro(banco) as livro:
+                    resultado = edicao_parcelas.editar(livro, **dados)
+        except (KeyError, TypeError, AttributeError, ValueError, OverflowError) as erro:
+            mensagem = str(erro) if type(erro) is ValueError and str(erro) else "Confira os dados da compra."
+            return self.resposta("application/json", json.dumps(dict(erro=mensagem)).encode(), 422)
+        return self.resposta("application/json", json.dumps(resultado).encode())
+
     def do_POST(self):
+        if self.path == "/parcelamentos" and self.headers.get("X-ChatTune") == "1":
+            with self.server.operacao:
+                return self.parcelamentos()
         if self.path == "/layout" and self.headers.get("X-ChatTune") == "1":
             return self.analisar_layout()
         desfazer = re.fullmatch(r"/desfazer/([a-f0-9]{32})", self.path)
