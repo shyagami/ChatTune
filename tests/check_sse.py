@@ -484,7 +484,8 @@ class Real(unittest.TestCase):
                 intervalos=sorted(t for m in series["medidas"] for t in m["intervalos"])
                 print("intervalos",len(intervalos),intervalos[3894],intervalos[-1])
         self.assertEqual(self.quantidade(),105)
-        Path(__file__).with_name("medicoes-sse.json").write_text(json.dumps(saida,indent=2)+"\n")
+        nome = "medicoes-CTUNE-18.json" if "--ctune-18" in sys.argv else "medicoes-sse.json"
+        Path(__file__).with_name(nome).write_text(json.dumps(saida,indent=2)+"\n")
         self.assertLessEqual(saida["lote"]["p95"],400)
         self.assertLess(saida["entrada"]["p95"],200)
 

@@ -1,8 +1,10 @@
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from datetime import date, datetime
 from io import BytesIO
 from pathlib import Path
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from competencia import Dados, Livro, Natureza, Relatorio
 from importacao import Formato, Revisao, interpretar
@@ -72,6 +74,63 @@ class TestRevisao(unittest.TestCase):
             self.assertTrue(arquivo.closed)
             self.assertFalse(lote.aceitas or lote.resumos or lote.pendentes)
             self.assertEqual(self.livro.relatorio(MES), Relatorio(0, 0))
+
+    def test_confirmacao_em_curso_ao_expirar(self):
+        agora = 0
+        arquivo = BytesIO(OFX.read_bytes())
+        lote = Lote(self.livro, arquivo, Formato.OFX, linhas_ofx(arquivo, "teste", MES),
+                    relogio=lambda: agora, agendar=Mock())
+        agora += 86399
+        iniciar, disputando = Event(), Event()
+        gravar = self.livro.gravar_aceitos
+
+        def expirar():
+            self.assertTrue(iniciar.wait(5))
+            disputando.set()
+            lote.expirar()
+
+        def gravar_no_limite(*args, **kwargs):
+            nonlocal agora
+            agora += 1
+            iniciar.set()
+            self.assertTrue(disputando.wait(5))
+            self.assertFalse(arquivo.closed)
+            return gravar(*args, **kwargs)
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            tarefa = pool.submit(expirar)
+            with patch.object(self.livro, "gravar_aceitos", gravar_no_limite):
+                lote.confirmar(["1"], AGORA)
+            tarefa.result(timeout=5)
+        lote.confirmar(["1"], AGORA)
+        self.assertTrue(lote.confirmado and arquivo.closed)
+        self.assertFalse(lote.aceitas or lote.resumos or lote.pendentes)
+        self.assertEqual(self.livro.resumo(MES), (4590, 1))
+
+    def test_expiracao_em_curso_ao_confirmar(self):
+        agora = 0
+        arquivo = BytesIO(OFX.read_bytes())
+        lote = Lote(self.livro, arquivo, Formato.OFX, linhas_ofx(arquivo, "teste", MES),
+                    relogio=lambda: agora, agendar=Mock())
+        agora = 86400
+        descartando, tentativa = Event(), Event()
+        descartar = lote._descartar
+
+        def descarte_no_limite():
+            descartando.set()
+            self.assertTrue(tentativa.wait(5))
+            descartar()
+
+        with patch.object(lote, "_descartar", descarte_no_limite), ThreadPoolExecutor(max_workers=1) as pool:
+            tarefa = pool.submit(lote.expirar)
+            self.assertTrue(descartando.wait(5))
+            tentativa.set()
+            with self.assertRaises(TimeoutError):
+                lote.confirmar(["1"], AGORA)
+            tarefa.result(timeout=5)
+        self.assertTrue(arquivo.closed)
+        self.assertFalse(lote.confirmado or lote.aceitas or lote.resumos or lote.pendentes)
+        self.assertEqual(self.livro.resumo(MES), (0, 0))
 
     def test_39_de_40(self):
         linhas = [Linha(str(i), {"valor": "1", "descricao": "Estorno" if i == 0 else "Venda"},
