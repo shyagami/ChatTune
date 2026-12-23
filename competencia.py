@@ -129,6 +129,17 @@ class Livro:
                 tipo TEXT NOT NULL CHECK(tipo IN ('tarifa','imposto','juros','multa')),
                 restituicao INTEGER NOT NULL CHECK(restituicao IN (0,1))
             ) STRICT;
+            CREATE TABLE IF NOT EXISTS pagamentos (
+                numero INTEGER PRIMARY KEY, chave TEXT UNIQUE NOT NULL REFERENCES lancamentos(chave),
+                origem TEXT, cartao TEXT, fatura TEXT,
+                saida TEXT UNIQUE REFERENCES origens_documento(chave),
+                credito TEXT UNIQUE REFERENCES origens_documento(chave),
+                CHECK(origem IS NOT NULL OR cartao IS NOT NULL)
+            ) STRICT;
+            CREATE TABLE IF NOT EXISTS auditoria_pagamentos (
+                id INTEGER PRIMARY KEY, chave TEXT NOT NULL, acao TEXT NOT NULL,
+                instante TEXT NOT NULL, estado TEXT NOT NULL
+            ) STRICT;
             CREATE TABLE IF NOT EXISTS transferencias (
                 saida TEXT PRIMARY KEY REFERENCES lancamentos(chave), destino TEXT NOT NULL,
                 entrada TEXT UNIQUE REFERENCES lancamentos(chave), interno INTEGER NOT NULL CHECK(interno>0),
@@ -238,19 +249,59 @@ class Livro:
             UNION ALL SELECT destino FROM conciliacoes WHERE origem=?""", (origem, origem)).fetchone()
         return linha[0] if linha else origem
 
-    def correspondencias(self, origem, pagamentos=False):
+    def pagamentos_disponiveis(self, origem, cartao):
+        conta, _, dia, _, valor = origem
+        if valor >= 0:
+            return ()
+        lado, identidade = ("credito", "cartao") if cartao else ("saida", "origem")
+        return tuple(tuple(r) for r in self.db.execute(f"""
+            SELECT l.chave,l.natureza,l.centavos,l.transaction_date,
+                   'Pagamento #' || p.numero || coalesce(' · fatura ' || p.fatura, '')
+            FROM pagamentos p JOIN lancamentos_ativos l USING(chave)
+            WHERE p.{lado} IS NULL AND (p.{identidade} IS NULL OR p.{identidade}=?)
+              AND l.centavos=? AND l.transaction_date BETWEEN ? AND ?
+            ORDER BY p.numero
+        """, (conta, -valor, date.fromordinal(max(1, dia-3)).isoformat(),
+              date.fromordinal(min(date.max.toordinal(), dia+3)).isoformat())))
+
+    def correspondencias(self, origem, pagamentos=False, cartao=False):
         conta, arquivo, dia, descricao, valor = origem
-        return tuple(tuple(r) for r in self.db.execute("""
+        comuns = tuple(tuple(r) for r in self.db.execute("""
             SELECT DISTINCT l.chave, l.natureza, l.centavos, l.transaction_date, l.descricao
             FROM origens_documento o
             LEFT JOIN conciliacoes c ON c.origem=o.chave
             LEFT JOIN parcelas p ON p.origem=o.chave
             JOIN lancamentos_ativos l ON l.chave=coalesce(c.destino,p.chave,o.chave)
             WHERE o.arquivo!=? AND o.dia BETWEEN ? AND ? AND
-                ((o.conta=? AND (o.descricao=? OR o.valor=?)) OR
-                 (? AND l.natureza='pagamento_fatura' AND l.centavos=?))
+                o.conta=? AND (o.descricao=? OR o.valor=?)
             ORDER BY l.chave
-        """, (arquivo, dia-3, dia+3, conta, descricao, valor, pagamentos, abs(valor))))
+        """, (arquivo, dia-3, dia+3, conta, descricao, valor)))
+        disponiveis = self.pagamentos_disponiveis(origem, cartao) if pagamentos else ()
+        return comuns, disponiveis
+
+    def auditar_pagamento(self, chave, acao, instante):
+        estado = self.db.execute("SELECT * FROM pagamentos WHERE chave=?", (chave,)).fetchone()
+        self.db.execute("""INSERT INTO auditoria_pagamentos(chave,acao,instante,estado)
+                           VALUES (?,?,?,?)""", (chave, acao, instante.isoformat(), json.dumps(dict(estado))))
+
+    def _registrar_lados(self, revisadas, criado):
+        for chave, (pendencia, destino) in revisadas.items():
+            pagamento = destino or chave
+            if self.obter(pagamento).dados.natureza != Natureza.PAGAMENTO:
+                continue
+            conta = pendencia.origem[0]
+            lado, identidade = ("credito", "cartao") if pendencia.cartao else ("saida", "origem")
+            if destino:
+                alterado = self.db.execute(f"""
+                    UPDATE pagamentos SET {lado}=?, {identidade}=?
+                    WHERE chave=? AND {lado} IS NULL AND ({identidade} IS NULL OR {identidade}=?)
+                """, (chave, conta, destino, conta))
+                if not alterado.rowcount:
+                    raise ValueError("Este lado do pagamento já foi vinculado. Revise as linhas.")
+            else:
+                self.db.execute(f"INSERT INTO pagamentos(chave,{lado},{identidade}) VALUES (?,?,?)",
+                                (chave, chave, conta))
+            self.auditar_pagamento(pagamento, lado, criado)
 
     def tarifa_gerada(self, origem):
         conta, _, dia, _, valor = origem
@@ -276,7 +327,7 @@ class Livro:
             revisadas = revisadas or {}
             for chave, (pendencia, destino) in revisadas.items():
                 pagamentos = Natureza.PAGAMENTO.value in pendencia.opcoes
-                if (self.correspondencias(pendencia.origem, pagamentos) != pendencia.candidatos
+                if (self.correspondencias(pendencia.origem, pagamentos, pendencia.cartao) != pendencia.candidatos
                         or self.db.execute("SELECT 1 FROM origens_documento WHERE chave=?", (chave,)).fetchone()):
                     raise ValueError("Os registros mudaram. Atualize a revisão.")
             if origens:
@@ -294,6 +345,7 @@ class Livro:
                         and self.tarifa_gerada(origens[chave])):
                     raise ValueError("Tarifa já gerada na transferência. Revise o vínculo.")
             self._inserir(linhas, created_at, detalhes)
+            self._registrar_lados(revisadas, created_at)
             for chave, (tipo, restituicao) in (encargos or {}).items():
                 self.db.execute("INSERT OR IGNORE INTO encargos_documento VALUES (?,?,?)",
                                 (chave, tipo, restituicao))

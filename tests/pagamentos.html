@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="pt-BR">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ChatTune · Pagamentos de fatura</title>
+<style>
+*{box-sizing:border-box}body{font:1rem/1.55 system-ui;max-width:46rem;margin:auto;padding:1rem;background:#f4f7f6;color:#173734}
+a,summary{color:#10655b}h1{font-size:1.6rem}h2{font-size:1.2rem;margin:.4rem 0}
+article,#novo{background:white;padding:1rem;border:1px solid #dce7e4;border-radius:1rem;margin:1rem 0}
+form{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),1fr));gap:.75rem}
+input,button{display:block;width:100%;padding:.7rem;border:1px solid #829e98;border-radius:.55rem;font:inherit}
+button{background:#10655b;color:white;cursor:pointer}button:disabled{opacity:.5}summary{cursor:pointer;padding:.6rem 0}
+button,output,h2,small{grid-column:1/-1}output{display:block;color:#864900}small{color:#49665f}
+</style>
+<a href="/">← Importar documento</a>
+<h1>Pagamentos de fatura</h1>
+<p>Registre um pagamento por vez, mesmo antes de receber a fatura. Na revisão do extrato e da fatura, escolha o mesmo número de pagamento para vincular os dois lados. O pagamento não altera receitas nem despesas.</p>
+<form id="novo">
+<h2>Novo pagamento</h2>
+<label>Data do pagamento<input type="date" name="dia" required></label>
+<label>Valor pago (R$)<input name="valor" inputmode="decimal" placeholder="400,00" required></label>
+<label>Apelido da conta de origem<input name="origem" maxlength="64" required></label>
+<label>Apelido do cartão<input name="cartao" maxlength="64" required></label>
+<small>Use os mesmos apelidos da importação. Evite números de conta e cartão. Se já registrou o pagamento na importação, use o item abaixo.</small>
+<button>Confirmar pagamento</button>
+<output role="alert"></output>
+</form>
+<h2>Pagamentos registrados</h2>
+<output id="estado" role="status"></output>
+<main></main>
+<template>
+<article>
+<h2></h2><strong></strong><p></p>
+<details><summary>Associar ou corrigir fatura</summary>
+<form>
+<label>Apelido da conta de origem<input name="origem" maxlength="64" required></label>
+<label>Apelido do cartão<input name="cartao" maxlength="64" required></label>
+<label>Competência da fatura<input type="month" name="mes" required placeholder="AAAA-MM"></label>
+<button>Confirmar fatura</button><output role="alert"></output>
+</form>
+</details>
+</article>
+</template>
+<script>
+const novo=document.querySelector('#novo'),painel=document.querySelector('main'),estado=document.querySelector('#estado');
+const moeda=n=>(n/100).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
+function referencia(){
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join('');
+}
+let id=referencia();
+async function enviar(pedido){
+  const r=await fetch('/pagamentos',{method:'POST',headers:{'X-ChatTune':'1','Content-Type':'application/json'},body:JSON.stringify(pedido)});
+  const dados=await r.json();
+  if(!r.ok)throw Error(dados.erro);
+  return dados;
+}
+function exibir(itens){
+  painel.replaceChildren();
+  if(!itens.length)estado.textContent='Nenhum pagamento registrado.';
+  for(const p of itens){
+    const bloco=document.querySelector('template').content.cloneNode(true);
+    bloco.querySelector('h2').textContent='Pagamento #'+p.numero+' · '+moeda(p.centavos)+' · '+p.dia.split('-').reverse().join('/');
+    bloco.querySelector('strong').textContent=p.fatura?'Fatura de '+p.fatura.split('-').reverse().join('/'):'Fatura pendente';
+    bloco.querySelector('p').textContent=(p.saida?'Saída vinculada':'Aguardando saída bancária')+' · '+(p.credito?'Crédito vinculado':'Aguardando crédito na fatura');
+    const form=bloco.querySelector('form');
+    form.elements.mes.value=p.fatura||'';
+    form.onsubmit=e=>salvar(e,{acao:'fatura',chave:p.chave,anterior:p.fatura});
+    painel.append(bloco);
+  }
+}
+async function salvar(e,acao){
+  e.preventDefault();
+  const form=e.currentTarget,erro=form.querySelector('output');
+  erro.textContent='';
+  const pedido={...Object.fromEntries(new FormData(form)),...acao};
+  if(form===novo){
+    const m=/^([0-9]{1,13})(?:[,.]([0-9]{1,2}))?$/.exec(pedido.valor.trim());
+    if(!m){erro.textContent='Use um valor como 400,00, sem separador de milhar.';return;}
+    pedido.centavos=Number(m[1]+(m[2]||'').padEnd(2,'0'));
+    delete pedido.valor;
+  }
+  document.querySelectorAll('button').forEach(b=>b.disabled=true);
+  try{
+    const itens=await enviar(pedido);
+    if(form===novo){novo.reset();id=referencia();}
+    exibir(itens);
+    estado.textContent=form===novo?'Pagamento registrado.':'Fatura associada.';
+  }catch(err){erro.textContent=err.message;}
+  finally{document.querySelectorAll('button').forEach(b=>b.disabled=false);}
+}
+novo.onsubmit=e=>salvar(e,{acao:'registrar',referencia:id});
+novo.querySelector('button').disabled=true;
+enviar({}).then(exibir).catch(()=>estado.textContent='Falha ao consultar pagamentos. Recarregue a página.').finally(()=>novo.querySelector('button').disabled=false);
+</script>
+</html>

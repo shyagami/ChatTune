@@ -129,6 +129,13 @@ class Lote:
                         resultado = Revisao("Identificador já utilizado com dados divergentes")
                 else:
                     previsto = resultado if isinstance(resultado, Dados) else None
+                    if previsto and previsto.natureza == Natureza.PAGAMENTO:
+                        resultado = Revisao("Confirme o pagamento ou vincule ao registro existente.")
+                    elif (previsto and previsto.natureza == Natureza.DESPESA
+                          and formato == Formato.CSV_EXTRATO and linha.chave not in self.encargos
+                          and livro.pagamentos_disponiveis(origem, False)):
+                        previsto = None
+                        resultado = Revisao("Confira se esta saída corresponde a um pagamento de fatura.")
                     if livro.possivel_repeticao(origem):
                         resultado = Revisao("Possível duplicidade com outro documento desta conta")
                     if (previsto and previsto.natureza == Natureza.TARIFA and livro.tarifa_gerada(origem)):

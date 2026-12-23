@@ -2,6 +2,7 @@
 import csv
 import edicao_parcelas
 import transferencias
+import pagamentos
 import encargos
 from comprovantes import comprovante, TIPOS
 from urllib.parse import unquote
@@ -85,8 +86,8 @@ class HTTP(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/encargos":
             return self.resposta("text/html; charset=utf-8", (BASE/"tests/encargos.html").read_bytes())
-        if self.path == "/transferencias":
-            return self.resposta("text/html; charset=utf-8", (BASE/"tests/transferencias.html").read_bytes())
+        if self.path in ("/transferencias", "/pagamentos"):
+            return self.resposta("text/html; charset=utf-8", (BASE/"tests"/(self.path[1:] + ".html")).read_bytes())
         if self.path in ("/parcelamentos", "/parcelamentos?salvo"):
             return self.resposta("text/html; charset=utf-8", (BASE/"tests/parcelamentos.html").read_bytes())
         if self.path == "/?manual":
@@ -259,17 +260,18 @@ class HTTP(BaseHTTPRequestHandler):
                 mensagem = str(erro) if type(erro) is ValueError else "Confira os dados."
                 return self.resposta("application/json", json.dumps(dict(erro=mensagem)).encode(), 422)
             return self.resposta("application/json", json.dumps(resultado).encode())
-        if self.path == "/transferencias" and self.headers.get("X-ChatTune") == "1":
+        if self.path in ("/transferencias", "/pagamentos") and self.headers.get("X-ChatTune") == "1":
             try:
                 n = int(self.headers["Content-Length"])
                 if not 0 < n <= 4096:
                     raise ValueError
                 pedido = json.loads(self.rfile.read(n))
                 with self.server.operacao, Livro(self.server.banco) as livro:
-                    resposta = transferencias.operar(livro, pedido)
+                    modulo = pagamentos if self.path == "/pagamentos" else transferencias
+                    resposta = modulo.operar(livro, pedido)
                 return self.resposta("application/json", json.dumps(resposta).encode())
             except (KeyError, TypeError, AttributeError, ValueError) as erro:
-                msg = str(erro) if type(erro) is ValueError and str(erro) else "Confira os dados da transferência."
+                msg = str(erro) if type(erro) is ValueError and str(erro) else "Confira os dados da operação."
                 return self.resposta("application/json", json.dumps(dict(erro=msg)).encode(), 422)
         if self.path == "/parcelamentos" and self.headers.get("X-ChatTune") == "1":
             with self.server.operacao:
