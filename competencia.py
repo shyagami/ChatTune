@@ -124,6 +124,21 @@ class Livro:
                 chave TEXT PRIMARY KEY, conta TEXT NOT NULL, arquivo TEXT NOT NULL,
                 dia INTEGER NOT NULL, descricao TEXT NOT NULL, valor INTEGER NOT NULL
             ) STRICT;
+            CREATE TABLE IF NOT EXISTS encargos_documento (
+                chave TEXT PRIMARY KEY REFERENCES lancamentos(chave),
+                tipo TEXT NOT NULL CHECK(tipo IN ('tarifa','imposto','juros','multa')),
+                restituicao INTEGER NOT NULL CHECK(restituicao IN (0,1))
+            ) STRICT;
+            CREATE TABLE IF NOT EXISTS transferencias (
+                saida TEXT PRIMARY KEY REFERENCES lancamentos(chave), destino TEXT NOT NULL,
+                entrada TEXT UNIQUE REFERENCES lancamentos(chave), interno INTEGER NOT NULL CHECK(interno>0),
+                tarifa TEXT UNIQUE REFERENCES lancamentos(chave), gerada INTEGER NOT NULL DEFAULT 0,
+                versao TEXT NOT NULL
+            ) STRICT;
+            CREATE TABLE IF NOT EXISTS auditoria_transferencias (
+                id INTEGER PRIMARY KEY, saida TEXT NOT NULL, acao TEXT NOT NULL,
+                instante TEXT NOT NULL, antes TEXT NOT NULL, depois TEXT NOT NULL
+            ) STRICT;
             CREATE TABLE IF NOT EXISTS conciliacoes (
                 origem TEXT PRIMARY KEY REFERENCES origens_documento(chave),
                 destino TEXT NOT NULL REFERENCES lancamentos(chave), envio INTEGER NOT NULL
@@ -237,6 +252,16 @@ class Livro:
             ORDER BY l.chave
         """, (arquivo, dia-3, dia+3, conta, descricao, valor, pagamentos, abs(valor))))
 
+    def tarifa_gerada(self, origem):
+        conta, _, dia, _, valor = origem
+        return self.db.execute("""
+            SELECT 1 FROM transferencias t
+            JOIN origens_documento o ON o.chave=t.saida
+            JOIN lancamentos l ON l.chave=t.tarifa
+            WHERE t.gerada=1 AND o.conta=? AND o.dia BETWEEN ? AND ?
+              AND l.centavos=? LIMIT 1
+        """, (conta, dia-3, dia+3, -valor)).fetchone() is not None
+
     def possivel_repeticao(self, origem):
         conta, arquivo, dia, descricao, valor = origem
         return self.db.execute("""
@@ -245,7 +270,7 @@ class Livro:
         """, (conta, arquivo, dia-3, dia+3, descricao, valor)).fetchone() is not None
 
     def gravar_aceitos(self, linhas, created_at, *, detalhes=None, vinculos=(), envio=None,
-                       origens=None, revisadas=None):
+                       origens=None, revisadas=None, encargos=None):
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             revisadas = revisadas or {}
@@ -263,7 +288,15 @@ class Livro:
             for chave, (_, destino) in revisadas.items():
                 if destino:
                     self.db.execute("INSERT INTO conciliacoes VALUES (?,?,?)", (chave, destino, envio))
+            linhas = list(linhas)
+            for chave, dados in linhas:
+                if (origens and chave in origens and isinstance(dados, Dados) and dados.natureza == Natureza.TARIFA
+                        and self.tarifa_gerada(origens[chave])):
+                    raise ValueError("Tarifa já gerada na transferência. Revise o vínculo.")
             self._inserir(linhas, created_at, detalhes)
+            for chave, (tipo, restituicao) in (encargos or {}).items():
+                self.db.execute("INSERT OR IGNORE INTO encargos_documento VALUES (?,?,?)",
+                                (chave, tipo, restituicao))
             for origem, chave, provisoria, dados in vinculos:
                 if self.destino(origem) != origem or self.db.execute(
                         "SELECT 1 FROM lancamentos WHERE chave=?", (origem,)).fetchone():

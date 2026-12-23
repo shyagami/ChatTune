@@ -3,7 +3,7 @@
   "linha":{"loteId":"texto","linha":"Linha"},
   "fim":{},
   "erro":{"codigo":"texto","mensagem":"texto","referenciaRastreio":"texto"},
-  "Linha":{"linhaId":"texto","resumo":"texto","estado":["pendente","resolvida","fora_da_confirmacao"],"valorCentavos?":"inteiro","data?":"data","motivoRevisao?":"texto","candidatosVinculo?":"*Referencia","opcoes?":"*texto","categoria?":"texto","parcela?":"booleano","sugestao?":"texto"},
+  "Linha":{"linhaId":"texto","resumo":"texto","estado":["pendente","resolvida","fora_da_confirmacao"],"valorCentavos?":"inteiro","data?":"data","motivoRevisao?":"texto","candidatosVinculo?":"*Referencia","opcoes?":"*texto","categoria?":"texto","parcela?":"booleano","saida?":"booleano","sugestao?":"texto"},
   "Referencia":{"lancamentoId":"texto","descricao":"texto","valorCentavos":"inteiro","data":"data","contaOuCartao?":"texto"},
   "Campo":["descricao","valorCentavos","data","contaOuCartaoId","categoriaId"],
   "Sugestoes":{"descricao?":"texto","valorCentavos?":"inteiro","data?":"data","contaOuCartaoId?":"texto","categoriaId?":"texto"},

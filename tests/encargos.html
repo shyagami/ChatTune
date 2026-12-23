@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="pt-BR">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ChatTune · Encargos por atraso</title>
+<style>
+body{font:1rem/1.5 system-ui;background:#f4f7f6;color:#173734;max-width:44rem;margin:auto;padding:1rem}
+a{color:#10655b}h1{font-size:1.6rem}
+form{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),1fr));gap:1rem;background:white;padding:1rem;border-radius:1rem}
+input,select,button,textarea{display:block;width:100%;box-sizing:border-box;padding:.65rem;border:1px solid #829e98;border-radius:.5rem;font:inherit}
+button{background:#10655b;color:white;cursor:pointer}output{white-space:pre-line;font-weight:600;color:#754600}
+.wide,output,button{grid-column:1/-1}
+</style>
+<a href="/transferencias">← Transferências</a>
+<h1>Encargos por atraso</h1>
+<p>Confira um encargo por vez. A prévia não altera o livro. Use somente contratos com dias corridos, carência sem cobrança retroativa e arredondamento no final.</p>
+<form>
+<label>Versão da regra<input name="versao" required maxlength="80"></label>
+<label>Encargo<select name="tipo" required><option value="">Escolha</option>
+<option value="juros">Juros</option><option value="multa">Multa</option><option value="imposto">Imposto</option><option value="tarifa">Tarifa</option></select></label>
+<label>Base no vencimento (R$)<input name="base" required inputmode="decimal"></label>
+<label>Carência em dias<input name="carencia" type="number" min="0" required></label>
+<label>Vencimento<input type="date" name="vencimento" required></label>
+<label>Pagamento ou data de cálculo<input type="date" name="ate" required></label>
+<label>Regime<select name="regime" required><option value="">Escolha</option>
+<option value="fixo">Valor fixo único</option><option value="unico">Percentual único</option>
+<option value="simples">Simples proporcional</option><option value="composto">Composto em períodos completos</option></select></label>
+<label>Arredondamento<select name="arredondamento" required><option value="">Escolha</option>
+<option value="meio_acima">Empate para cima</option><option value="meio_par">Empate para o par</option><option value="truncar">Truncar</option></select></label>
+<label hidden>Valor fixo (R$)<input name="fixo" disabled required inputmode="decimal"></label>
+<label hidden>Taxa (%)<input name="taxa" disabled required inputmode="decimal"></label>
+<label hidden>Dias por período<input name="periodo" disabled required type="number" min="1"></label>
+<label>Valor cobrado (R$, opcional)<input name="cobrado" inputmode="decimal"></label>
+<label class="wide">Abatimentos do principal ao fim do dia, em ordem, um por linha. Deixe em branco se não houve pagamentos intermediários.
+<textarea name="pagamentos" placeholder="2026-01-10 150,00"></textarea></label>
+<button>Calcular prévia</button>
+<output role="status"></output>
+</form>
+<script>
+const form=document.querySelector('form'), resultado=document.querySelector('output');
+function atualizar(){
+  resultado.textContent='';
+  const r=form.elements.regime.value;
+  for(const [nome,ativo] of Object.entries({fixo:r==='fixo',taxa:r && r!=='fixo',periodo:['simples','composto'].includes(r)})){
+    const campo=form.elements[nome];
+    campo.disabled=campo.parentElement.hidden=!ativo;
+  }
+}
+form.oninput=atualizar;
+atualizar();
+function centavos(v){
+  if(!/^\d{1,13}([.,]\d{1,2})?$/.test(v))throw Error('Use valores em reais sem separador de milhar, como 150,00.');
+  const [reais,fracao='']=v.split(/[.,]/);
+  return Number(reais+fracao.padEnd(2,'0'));
+}
+const moeda=v=>(v/100).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
+form.onsubmit=async evento=>{
+  evento.preventDefault();
+  const botao=form.querySelector('button');
+  botao.disabled=true;
+  resultado.textContent='Calculando…';
+  const dados=new FormData(form);
+  const atual=()=>JSON.stringify([...dados])===JSON.stringify([...new FormData(form)]);
+  try{
+    const p=Object.fromEntries(dados);
+    for(const k of ['base','fixo','cobrado'])if(p[k])p[k]=centavos(p[k]);else delete p[k];
+    p.carencia=Number(p.carencia);
+    if(p.periodo)p.periodo=Number(p.periodo);
+    p.pagamentos=p.pagamentos.trim().split(/\n/).filter(Boolean).map(linha=>{
+      const partes=linha.trim().split(/\s+/);
+      if(partes.length!==2)throw Error('Use AAAA-MM-DD e valor em cada linha.');
+      return {data:partes[0],valor:centavos(partes[1])};
+    });
+    const resposta=await fetch('/encargos',{method:'POST',headers:{'X-ChatTune':'1','Content-Type':'application/json'},body:JSON.stringify(p)});
+    const d=await resposta.json();
+    if(!resposta.ok)throw Error(d.erro);
+    if(atual())resultado.textContent='Regra '+d.versao+' · '+d.dias+' dias de atraso após carência\nEstimativa de '+moeda(d.estimativa)+
+      (d.diferenca===null?'':'\nCobrado '+moeda(d.cobrado)+(d.diferenca?' · Revisar diferença de '+moeda(d.diferenca):' · Valores iguais'));
+  }catch(e){if(atual())resultado.textContent=e.message;}
+  finally{botao.disabled=false;}
+};
+</script>
+</html>

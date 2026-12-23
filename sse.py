@@ -1,6 +1,8 @@
 """Adaptador HTTP local do MVP, uma operação financeira por vez."""
 import csv
 import edicao_parcelas
+import transferencias
+import encargos
 from comprovantes import comprovante, TIPOS
 from urllib.parse import unquote
 from arquivos import importar, ArquivoIncompativel
@@ -81,6 +83,10 @@ class HTTP(BaseHTTPRequestHandler):
         self.wfile.write(corpo)
 
     def do_GET(self):
+        if self.path == "/encargos":
+            return self.resposta("text/html; charset=utf-8", (BASE/"tests/encargos.html").read_bytes())
+        if self.path == "/transferencias":
+            return self.resposta("text/html; charset=utf-8", (BASE/"tests/transferencias.html").read_bytes())
         if self.path in ("/parcelamentos", "/parcelamentos?salvo"):
             return self.resposta("text/html; charset=utf-8", (BASE/"tests/parcelamentos.html").read_bytes())
         if self.path == "/?manual":
@@ -243,6 +249,28 @@ class HTTP(BaseHTTPRequestHandler):
         return self.resposta("application/json", json.dumps(resultado).encode())
 
     def do_POST(self):
+        if self.path == "/encargos" and self.headers.get("X-ChatTune") == "1":
+            try:
+                tamanho = int(self.headers.get("Content-Length", "0"))
+                if not 0 < tamanho <= 16384:
+                    raise ValueError("Confira o tamanho dos dados.")
+                resultado = encargos.recalcular(json.loads(self.rfile.read(tamanho)))
+            except (TypeError, ValueError, RecursionError) as erro:
+                mensagem = str(erro) if type(erro) is ValueError else "Confira os dados."
+                return self.resposta("application/json", json.dumps(dict(erro=mensagem)).encode(), 422)
+            return self.resposta("application/json", json.dumps(resultado).encode())
+        if self.path == "/transferencias" and self.headers.get("X-ChatTune") == "1":
+            try:
+                n = int(self.headers["Content-Length"])
+                if not 0 < n <= 4096:
+                    raise ValueError
+                pedido = json.loads(self.rfile.read(n))
+                with self.server.operacao, Livro(self.server.banco) as livro:
+                    resposta = transferencias.operar(livro, pedido)
+                return self.resposta("application/json", json.dumps(resposta).encode())
+            except (KeyError, TypeError, AttributeError, ValueError) as erro:
+                msg = str(erro) if type(erro) is ValueError and str(erro) else "Confira os dados da transferência."
+                return self.resposta("application/json", json.dumps(dict(erro=msg)).encode(), 422)
         if self.path == "/parcelamentos" and self.headers.get("X-ChatTune") == "1":
             with self.server.operacao:
                 return self.parcelamentos()
@@ -442,6 +470,8 @@ class HTTP(BaseHTTPRequestHandler):
                     if ident in item.revisoes:
                         pendencia = item.revisoes[ident]
                         r["opcoes"] = pendencia.rotulos()
+                    if ident in item.saidas:
+                        r["saida"] = True
                     if ident in item.entradas:
                         r["opcoes"] = [ROTULOS[t] for t in item.entradas[ident]]
                     if ident in item.por_indice:

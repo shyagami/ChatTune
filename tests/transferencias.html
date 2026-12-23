@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="pt-BR">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ChatTune · Transferências</title>
+<style>
+*{box-sizing:border-box}body{font:1rem/1.55 system-ui;max-width:44rem;margin:auto;padding:1rem;background:#f4f7f6;color:#173734}
+h1{font-size:1.65rem}h2{font-size:1.2rem;margin:0}a,summary{color:#10655b}
+article{padding:1.25rem;margin:1rem 0;border-radius:1rem;border:1px solid #dce7e4;background:white;overflow-wrap:anywhere}
+input,button,select{font:inherit;width:100%;border:1px solid #9eb9b4;border-radius:.6rem;padding:.75rem;margin:.45rem 0}
+button{color:white;background:#10655b;border:0;cursor:pointer}button:disabled{opacity:.5}
+summary{cursor:pointer;padding:.6rem 0}strong,output{display:block;color:#865100}small{color:#49665f}
+</style>
+<a href="/">← Importar documento</a>
+<h1>Transferências entre contas</h1>
+<a href="/encargos">Conferir encargos por atraso</a>
+<p>Ao importar os extratos, marque a saída e a entrada como transferência entre contas próprias. Aqui você pode vincular as duas, mesmo que tenham datas diferentes.</p>
+<output id="estado" role="status"></output>
+<main></main>
+<script>
+const painel=document.querySelector('main'),estado=document.querySelector('output');
+const moeda=n=>(n/100).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
+const data=d=>d.split('-').reverse().join('/');
+function criar(pai,tag,texto=''){
+  const el=document.createElement(tag);
+  el.textContent=texto;pai.appendChild(el);return el;
+}
+async function api(pedido){
+  const r=await fetch('/transferencias',{method:'POST',headers:{'X-ChatTune':'1','Content-Type':'application/json'},body:JSON.stringify(pedido)});
+  const dados=await r.json();
+  if(!r.ok)throw Error(dados.erro);
+  return dados;
+}
+function mostrar(s){
+  const bloco=criar(painel,'article');
+  criar(bloco,'h2',moeda(s.valor)+' · '+data(s.dia));
+  criar(bloco,'p',s.descricao);
+  const erro=criar(bloco,'output');
+  let ocupado=false;
+  function botao(pai,texto,pedido){
+    const b=criar(pai,'button',texto);
+    b.onclick=async()=>{
+      if(ocupado)return;
+      ocupado=true;b.disabled=true;erro.textContent='';
+      try{
+        await api({saida:s.id,versao:s.versao,...pedido()});
+        await carregar('Alteração registrada.');
+      }catch(e){erro.textContent=e.message;ocupado=false;b.disabled=false;}
+    };
+    return b;
+  }
+  if(s.vinculada){
+    const dif=s.valor-s.interno;
+    criar(bloco,'p','Vinculada · '+moeda(s.interno)+' recebidos em '+data(s.diaEntrada));
+    if(dif)criar(bloco,'p','Tarifa na origem · '+moeda(dif));
+    const detalhe=criar(bloco,'details');
+    criar(detalhe,'summary','Desvincular entrada');
+    criar(detalhe,'p','A saída voltará a '+moeda(s.valor)+' e a entrada ficará disponível.'+
+      (s.gerada?' A tarifa gerada será retirada.':dif?' A tarifa do extrato será mantida.':''));
+    botao(detalhe,'Confirmar desvinculação',()=>({acao:'desvincular'}));
+    return;
+  }
+  const destino=criar(bloco,'details');
+  destino.open=!s.versao;
+  criar(destino,'summary',s.versao?'Alterar conta de destino':'Confirmar conta de destino');
+  const campo=criar(criar(destino,'label','Apelido usado ao importar a conta de destino'),'input');
+  campo.maxLength=64;campo.placeholder='Ex. Reserva';
+  criar(destino,'small','Use apenas o apelido. Evite CPF e números de conta.');
+  botao(destino,'Confirmar destino',()=>({acao:'destino',apelido:campo.value}));
+  if(!s.versao)return;
+  if(!s.candidatas.length){
+    criar(bloco,'p','Destino confirmado. Aguardando uma entrada nessa conta.');
+    return;
+  }
+  const sel=criar(criar(bloco,'label','Qual entrada corresponde à saída?'),'select');
+  sel.add(new Option('Escolha uma entrada',''));
+  for(const e of s.candidatas)sel.add(new Option(data(e.dia)+' · '+moeda(e.valor)+' · '+e.descricao,e.id));
+  const previa=criar(bloco,'div');
+  sel.onchange=()=>{
+    previa.textContent='';
+    const e=s.candidatas.find(item=>item.id===sel.value);
+    if(!e)return;
+    const d=e.diferenca;
+    if(d<0){
+      criar(previa,'strong','A entrada excede a saída em '+moeda(-d)+'. Confira se é outra operação.');
+      return;
+    }
+    const pedido={acao:'vincular',entrada:e.id,diferenca:d};
+    criar(previa,'p','Transferência interna de '+moeda(e.valor)+' em '+data(s.dia)+'.');
+    if(!d){
+      botao(previa,'Confirmar vínculo',()=>pedido);
+      return;
+    }
+    criar(previa,'strong','Diferença de '+moeda(d)+'. Só confirme se for uma tarifa desta transferência.');
+    if(e.tarifas.length){
+      criar(previa,'p','Já existe uma tarifa de mesmo valor na origem. Se corresponder a esta operação, selecione o registro para evitar duplicidade.');
+      for(const t of e.tarifas)botao(previa,'Usar tarifa de '+data(t.dia)+' · '+t.descricao,()=>({...pedido,tarifa:t.id}));
+    }else{
+      botao(previa,'Vincular e registrar '+moeda(d)+' de tarifa',()=>({...pedido,tarifa:'gerar'}));
+    }
+    const cancelar=criar(previa,'button','Não vincular');
+    cancelar.onclick=()=>{sel.value='';sel.onchange();};
+  };
+}
+async function carregar(mensagem){
+  const itens=await api({});
+  painel.textContent='';
+  estado.textContent=itens.length?mensagem:'Nenhuma saída classificada como transferência até agora.';
+  itens.forEach(mostrar);
+}
+carregar('').catch(()=>estado.textContent='Não foi possível consultar as transferências. Recarregue a página.');
+</script>
+</html>

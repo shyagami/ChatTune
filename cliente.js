@@ -255,7 +255,7 @@ function central(c){
       campo("div",r.resumo);
       if(r.opcoes && r.opcoes.length){
         escolha=campo("select","");
-        escolha.setAttribute("aria-label","Tipo de entrada");
+        escolha.setAttribute("aria-label",r.saida?"Tipo de saída":"Tipo de entrada");
         r.opcoes.forEach(function(nome,i){
           var opt=document.createElement("option");
           opt.value=String(i);opt.textContent=nome;escolha.appendChild(opt);

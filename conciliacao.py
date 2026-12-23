@@ -11,7 +11,7 @@ ROTULOS = {
     Natureza.PAGAMENTO: "Pagamento de fatura · sem nova despesa",
     Natureza.TRANSFERENCIA: "Transferência entre contas próprias",
     Natureza.DESPESA: "Despesa",
-    Natureza.TARIFA: "Tarifa ou juros",
+    Natureza.TARIFA: "Tarifa",
     Natureza.RECEITA: "Receita",
     Natureza.EMPRESTIMO: "Empréstimo",
 }

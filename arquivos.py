@@ -11,6 +11,7 @@ from xml.etree import ElementTree as ET
 from zipfile import ZipFile, is_zipfile
 
 from avulsa import normalizar
+from encargos import classificar
 from importacao import Formato
 from interpretador import sugerir_colunas, interpretar_json, validar_json
 from revisao import Linha
@@ -300,6 +301,7 @@ def importar(raw, tipo, origem, mes="", *, mapa=None):
             esperada = campos["natureza"] or ("despesa" if item["valorCentavos"] < 0 else "receita")
             if sugestao != esperada:
                 campos["natureza"] = "revisar"
+        classificar(campos, credito=item["valorCentavos"] > 0, cartao=cartao)
         if item["extracao"] in ("llm_local", "colunas_sugeridas"):
             campos["colunas"] = "sugeridas"
         linhas.append(Linha("doc:"+item["id"], campos, date.fromisoformat(item["data"]),

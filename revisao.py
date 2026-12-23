@@ -2,6 +2,7 @@
 from dataclasses import dataclass, replace
 from hashlib import sha256
 from avulsa import normalizar
+from encargos import CATEGORIAS
 from datetime import date, datetime
 from html import escape
 from io import BytesIO
@@ -78,6 +79,8 @@ class Lote:
         self.revisoes = {}
         self.por_indice = {}
         self.entradas = {}
+        self.saidas = set()
+        self.encargos = {}
         self.resumos = []
         self.quantidade_confirmadas = 0
         try:
@@ -104,6 +107,10 @@ class Lote:
             ident = str(indice)
             if linha.conta:
                 nome = linha.campos["descricao"]
+                if linha.campos.get("encargo"):
+                    self.encargos[linha.chave] = (linha.campos["encargo"], bool(linha.campos.get("restituicao")))
+                if linha.campos.get("alerta"):
+                    resultado = Revisao(linha.campos["alerta"])
                 digest = sha256(normalizar(nome).encode()).hexdigest()
                 origem = (linha.conta, linha.arquivo, linha.data.toordinal(), digest,
                           int(linha.campos["valor"].replace(".", "")))
@@ -124,7 +131,9 @@ class Lote:
                     previsto = resultado if isinstance(resultado, Dados) else None
                     if livro.possivel_repeticao(origem):
                         resultado = Revisao("Possível duplicidade com outro documento desta conta")
-                    if isinstance(resultado, Revisao):
+                    if (previsto and previsto.natureza == Natureza.TARIFA and livro.tarifa_gerada(origem)):
+                        resultado = Revisao("Já existe uma tarifa gerada na transferência. Se for a mesma, deixe esta linha de fora. Para usar o extrato, desvincule a entrada e reimporte.")
+                    elif isinstance(resultado, Revisao):
                         self.revisoes[ident] = opcoes(livro, linha, formato, origem, previsto)
                         if resultado.motivo == "Natureza não reconhecida":
                             resultado = Revisao("Como devemos classificar esta movimentação?")
@@ -137,10 +146,20 @@ class Lote:
                         if formato == Formato.CSV_EXTRATO and origem[-1] > 0 and resultado.natureza in ENTRADAS:
                             self.entradas[ident] = (resultado.natureza,) + tuple(
                                 tipo for tipo in ENTRADAS if tipo != resultado.natureza)
+                        if (formato == Formato.CSV_EXTRATO and origem[-1] < 0
+                                and resultado.natureza in (Natureza.DESPESA, Natureza.TRANSFERENCIA)
+                                and linha.chave not in self.encargos):
+                            self.saidas.add(ident)
+                            alternativa = Natureza.TRANSFERENCIA if resultado.natureza == Natureza.DESPESA else Natureza.DESPESA
+                            self.entradas[ident] = (resultado.natureza, alternativa)
                         self.por_indice[ident] = linha.chave
                         self.origens[linha.chave] = origem
-                        self.detalhes[linha.chave] = (categoria_documento(nome, resultado.natureza), nome)
-                    if resultado.natureza == Natureza.DESPESA and (not linha.conta or formato == Formato.CSV_FATURA):
+                        categoria = categoria_documento(nome, resultado.natureza)
+                        if linha.chave in self.encargos:
+                            encargo, restituicao = self.encargos[linha.chave]
+                            categoria = ("Restituição · " if restituicao else "") + CATEGORIAS[encargo]
+                        self.detalhes[linha.chave] = (categoria, nome)
+                    if resultado.natureza == Natureza.DESPESA and linha.chave not in self.encargos and (not linha.conta or formato == Formato.CSV_FATURA):
                         mes = resultado.billing_month
                         if mes not in por_mes:
                             por_mes[mes] = [(r, livro.obter(r["chave"]).dados)
@@ -148,7 +167,7 @@ class Lote:
                         if por_mes[mes]:
                             self.opcoes[indice] = (linha.chave, por_mes[mes])
                     reais, centavos = divmod(resultado.centavos, 100)
-                    tipo = "Entrada" if ident in self.entradas else resultado.natureza.value
+                    tipo = "Saída" if ident in self.saidas else "Entrada" if ident in self.entradas else resultado.natureza.value
                     resumo = f"{tipo} de R$ {reais},{centavos:02}"
                 else:
                     if existente.dados == resultado:
@@ -190,6 +209,8 @@ class Lote:
         self.revisoes.clear()
         self.por_indice.clear()
         self.entradas.clear()
+        self.saidas.clear()
+        self.encargos.clear()
         self.resumos.clear()
         self._timer.cancel()
 
@@ -257,6 +278,8 @@ class Lote:
                 tipos = self.entradas[ident]
                 if type(numero) is not int or not 0 <= numero < len(tipos):
                     raise ValueError("Tipo de entrada inválido")
+                if numero == 0:
+                    continue
                 chave = indices[ident]
                 linhas[chave] = replace(linhas[chave], natureza=tipos[numero])
                 nome = detalhes[chave][1]
@@ -274,6 +297,13 @@ class Lote:
                     indices[ident] = chave
                     nome = pendencia.nome
                     detalhes[chave] = (categoria_documento(nome, dados.natureza), nome)
+            encargos = {}
+            for chave, (tipo, restitui) in self.encargos.items():
+                if chave not in linhas or linhas[chave].natureza not in (
+                        (Natureza.RECEITA,) if restitui else (Natureza.DESPESA, Natureza.TARIFA)):
+                    continue
+                encargos[chave] = (tipo, restitui)
+                detalhes[chave] = (("Restituição · " if restitui else "") + CATEGORIAS[tipo], detalhes[chave][1])
             for ident, categoria in (categorias or {}).items():
                 if ident not in indices or not isinstance(categoria, str) or not 1 <= len(categoria.strip()) <= 48:
                     raise ValueError("Categoria inválida")
@@ -293,7 +323,7 @@ class Lote:
             if escolhas:
                 raise ValueError("Opção desconhecida")
             (livro or self.livro).gravar_aceitos(linhas.items(), criado, vinculos=vinculos,
-                                                envio=self.envio, origens=origens, revisadas=revisadas,
+                                                envio=self.envio, origens=origens, revisadas=revisadas, encargos=encargos,
                                                 detalhes=detalhes or None)
             self._descartar()
             self.confirmado = True
