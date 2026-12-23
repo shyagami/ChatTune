@@ -93,8 +93,9 @@ function iniciarTeste(schema){
     resposta(evento("componente",{nome:par[0],props:par[1]})+evento("fim",{}));
     ok(el("painel")["data-component"]===par[0],par[0]);
     if(par[0]==="MonthlyReportCard"){
-      ok(filhos[filhos.length-2].textContent.indexOf("Despesas R$ 100,00")>=0,"total provisório");
-      ok(filhos[filhos.length-1].textContent==="R$ 100,00 · Em revisão R$ 101,00","divergência");
+      var exibidos=filhos.map(function(no){return no.textContent;}).join("|");
+      ok(exibidos.indexOf("Despesas|R$ 100,00")>=0,"total provisório");
+      ok(exibidos.indexOf("Registrado · 06/2026|R$ 100,00|Em revisão|R$ 101,00")>=0,"divergência");
     }
   });
   card.props.faltantes=["data"];

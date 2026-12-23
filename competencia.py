@@ -21,6 +21,10 @@ def competencia(transaction_date: date, meio: str, closing_day: int | None = Non
     return f"{ano:04}-{mes:02}"
 
 
+def distancia_meses(a, b):
+    return 12 * (int(a[:4]) - int(b[:4])) + int(a[5:]) - int(b[5:])
+
+
 class Natureza(StrEnum):
     RECEITA = "receita"
     EMPRESTIMO = "emprestimo"
@@ -239,7 +243,8 @@ class Livro:
 
     def candidatas(self, mes=None):
         return self.db.execute("""
-            SELECT chave, compra, posicao, quantidade FROM parcelas JOIN lancamentos USING(chave)
+            SELECT chave, compra, posicao, quantidade, centavos, transaction_date, billing_month
+            FROM parcelas JOIN lancamentos USING(chave)
             WHERE (? IS NULL OR billing_month=?) AND valor_anterior IS NULL
             ORDER BY compra, posicao
         """, (mes, mes)).fetchall()
@@ -355,7 +360,7 @@ class Livro:
                     raise ValueError("Cobrança já registrada")
                 item = self.obter(chave)
                 if (item.anterior is not None or item.dados != provisoria
-                        or dados.billing_month != provisoria.billing_month):
+                        or abs(distancia_meses(dados.billing_month, provisoria.billing_month)) > 1):
                     raise ValueError("Parcela alterada. Atualize a revisão")
                 if not self.db.execute("UPDATE parcelas SET origem=? WHERE chave=? AND origem IS NULL",
                                        (origem, chave)).rowcount:

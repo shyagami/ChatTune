@@ -184,6 +184,52 @@ function mostrarGravacao(p){
     x.send(JSON.stringify({referenciaDesfazer:p.referenciaDesfazer}));
   };
 }
+function relatorioMensal(p,pai){
+  function criar(destino,tag,conteudo,classe){
+    var item=document.createElement(tag);
+    if(classe)item.className=classe;
+    item.textContent=conteudo;
+    destino.appendChild(item);
+    return item;
+  }
+  function mes(m){return m.slice(5)+"/"+m.slice(0,4);}
+  function valores(destino,a,x,b,y){
+    var linha=criar(destino,"div","","par");
+    criar(criar(linha,"div",a),"b",dinheiro(x));
+    criar(criar(linha,"div",b),"b",dinheiro(y));
+  }
+  var caixa=criar(pai,"div","","mensal");
+  caixa.setAttribute("data-component","MonthlyReportCard");
+  criar(caixa,"h3","Competência "+mes(p.competencia));
+  valores(caixa,"Receitas",p.receitasCentavos,"Despesas",p.despesasCentavos);
+  criar(caixa,"small","Transferências e pagamentos de fatura ficam fora dos totais. As despesas incluem tarifas confirmadas.");
+  (p.divergencias||[]).forEach(function(r){
+    var aviso=criar(caixa,"div","","alerta");
+    criar(aviso,"h4","Divergência pendente"+(r.descricao?" · "+r.descricao:""));
+    valores(aviso,"Registrado · "+mes(p.competencia),r.valorRegistradoCentavos,
+      "Em revisão"+(r.competenciaCobrada?" · "+mes(r.competenciaCobrada):""),r.valorCobradoCentavos);
+    criar(aviso,"small","Até a confirmação, somente o valor registrado entra no total.");
+  });
+  if(p.provisorias && p.provisorias.length){
+    criar(caixa,"h4","Parcelas provisórias já incluídas nas despesas");
+    p.provisorias.forEach(function(r){criar(caixa,"div",r.descricao+" · "+dinheiro(r.valorCentavos));});
+  }
+}
+function compararParcela(destino,lote,linha,opcao){
+  destino.textContent="Consultando a competência…";
+  var x=new XMLHttpRequest();
+  x.open("POST","/previa-relatorio");
+  x.setRequestHeader("X-ChatTune","1");
+  x.onloadend=function(){
+    try{
+      var c=JSON.parse(x.responseText);
+      if(x.status!==200 || !valido("componente",c) || c.nome!=="MonthlyReportCard")throw Error();
+      destino.textContent="";
+      relatorioMensal(c.props,destino);
+    }catch(e){destino.textContent="Não foi possível comparar. Confira se a revisão continua disponível.";}
+  };
+  x.send(JSON.stringify({loteId:lote,linhaId:linha,opcao:opcao}));
+}
 function central(c){
   var p=c.props, a=atual, pendentes=0, faltam=0, sugestoes=0;
   var pix=["pagamento","recebimento"].indexOf(el("documento").value)>=0;
@@ -238,6 +284,11 @@ function central(c){
       r.opcoes.forEach(function(nome,i){opcao(nome,String(i));});
       if(!r.parcela)opcao("Deixar de fora","fora");
       escolha.value=a.fora[id]?"fora":tem(a.decisoes,id)?String(a.decisoes[id]):"";
+      if(r.parcela && a.decisoes[id]>0){
+        var comparar=campo("button","Conferir no relatório mensal"), previa=campo("div","");
+        previa.setAttribute("aria-live","polite");
+        comparar.onclick=function(){compararParcela(previa,p.loteId,id,a.decisoes[id]);};
+      }
       escolha.onchange=function(){
         delete a.fora[id];delete a.decisoes[id];
         if(this.value==="fora")a.fora[id]=true;
@@ -311,10 +362,7 @@ function mostrar(c) {
   } else if(c.nome==="TransactionConfirmCard") {
     revisarEntrada(p);
   } else if(c.nome==="MonthlyReportCard"){
-    texto(p.competencia+" · Receitas "+dinheiro(p.receitasCentavos)+" · Despesas "+dinheiro(p.despesasCentavos));
-    (p.divergencias||[]).forEach(function(r){
-      texto(dinheiro(r.valorRegistradoCentavos)+" · Em revisão "+dinheiro(r.valorCobradoCentavos));
-    });
+    relatorioMensal(p,el("detalhes"));
   } else texto(p.mensagem+(p.referenciaRastreio?" · "+p.referenciaRastreio:""));
 }
 function falha(e){
@@ -448,6 +496,22 @@ function analisarLayout(arquivo,id){
 }
 function iniciar(schema){
   tipos=schema;
+  if(typeof location!=="undefined" && location.search==="?relatorio"){
+    el("importar").hidden=true;
+    el("alternar").href="/";
+    el("alternar").textContent="Importar documento";
+    el("consultaMes").hidden=false;
+    var hoje=new Date(),campoMes=el("mesRelatorio");
+    campoMes.value=hoje.getFullYear()+"-"+("0"+(hoje.getMonth()+1)).slice(-2);
+    function consultarMes(){
+      if(!valido("mes",campoMes.value)){travar("Informe a competência no formato AAAA-MM.");return;}
+      enviar("relatorio",JSON.stringify({competencia:campoMes.value}),crypto.randomUUID().replace(/-/g,""));
+    }
+    el("consultaMes").onsubmit=function(e){e.preventDefault();consultarMes();};
+    el("tentar").onclick=consultar;
+    consultarMes();
+    return;
+  }
   el("registrarPix").disabled=false;
   el("rapida").onsubmit=function(e){
     e.preventDefault();

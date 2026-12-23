@@ -7,10 +7,11 @@
   "Referencia":{"lancamentoId":"texto","descricao":"texto","valorCentavos":"inteiro","data":"data","contaOuCartao?":"texto"},
   "Campo":["descricao","valorCentavos","data","contaOuCartaoId","categoriaId"],
   "Sugestoes":{"descricao?":"texto","valorCentavos?":"inteiro","data?":"data","contaOuCartaoId?":"texto","categoriaId?":"texto"},
-  "Divergencia":{"lancamentoId":"texto","valorRegistradoCentavos":"inteiro","valorCobradoCentavos":"inteiro"},
+  "Provisoria":{"descricao":"texto","valorCentavos":"inteiro"},
+  "Divergencia":{"descricao?":"texto","competenciaCobrada?":"mes","lancamentoId":"texto","valorRegistradoCentavos":"inteiro","valorCobradoCentavos":"inteiro"},
   "SilentToast":{"mensagem":"texto","referenciaDesfazer":"texto"},
   "TransactionConfirmCard":{"interacaoId":"texto","versao?":"inteiro","categoriaRegra?":"texto","regraAutomatica?":"booleano","faltantes":"*Campo","sugestoes":"Sugestoes","possiveisDuplicados":"*Referencia"},
   "BatchReviewDrawer":{"loteId":"texto","quantidadeConfirmadas":"inteiro","linhas":"*Linha","competenciaSugerida?":"mes","requerConfirmacaoCompetencia?":"booleano","conferirColunas?":"booleano"},
   "GuardrailGateModal":{"codigo":"texto","mensagem":"texto","referenciaRastreio?":"texto"},
-  "MonthlyReportCard":{"competencia":"mes","receitasCentavos":"inteiro","despesasCentavos":"inteiro","divergencias?":"*Divergencia"}
+  "MonthlyReportCard":{"competencia":"mes","receitasCentavos":"inteiro","despesasCentavos":"inteiro","provisorias?":"*Provisoria","divergencias?":"*Divergencia"}
 }

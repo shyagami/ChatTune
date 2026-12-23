@@ -3,6 +3,7 @@ import csv
 import edicao_parcelas
 import transferencias
 import pagamentos
+from relatorio import mensal
 import encargos
 from comprovantes import comprovante, TIPOS
 from urllib.parse import unquote
@@ -90,7 +91,7 @@ class HTTP(BaseHTTPRequestHandler):
             return self.resposta("text/html; charset=utf-8", (BASE/"tests"/(self.path[1:] + ".html")).read_bytes())
         if self.path in ("/parcelamentos", "/parcelamentos?salvo"):
             return self.resposta("text/html; charset=utf-8", (BASE/"tests/parcelamentos.html").read_bytes())
-        if self.path == "/?manual":
+        if self.path in ("/?manual", "/?relatorio"):
             self.path = "/"
         if self.path in ("/", "/cliente.js", "/contrato.json"):
             caminho, tipo = {"/": ("tests/upload.html", "text/html"),
@@ -250,6 +251,20 @@ class HTTP(BaseHTTPRequestHandler):
         return self.resposta("application/json", json.dumps(resultado).encode())
 
     def do_POST(self):
+        if self.path == "/previa-relatorio" and self.headers.get("X-ChatTune") == "1":
+            try:
+                tamanho = int(self.headers.get("Content-Length", "0"))
+                if not 0 < tamanho <= 1024:
+                    raise ValueError
+                pedido = json.loads(self.rfile.read(tamanho))
+                with self.server.operacao, Livro(self.server.banco) as livro, livro.db:
+                    livro.db.execute("BEGIN")
+                    lote, indices = self.server.lotes[pedido["loteId"]]
+                    indice = int(indices[pedido["linhaId"]])
+                    resultado = lote.previa_mensal(livro, indice, pedido["opcao"])
+                return self.resposta("application/json", json.dumps(resultado).encode())
+            except (KeyError, TypeError, ValueError, TimeoutError, RecursionError):
+                return self.resposta("application/json", b"{}", 422)
         if self.path == "/encargos" and self.headers.get("X-ChatTune") == "1":
             try:
                 tamanho = int(self.headers.get("Content-Length", "0"))
@@ -351,12 +366,9 @@ class HTTP(BaseHTTPRequestHandler):
     def avulsa(self, dados):
         if self.rota == "relatorio":
             mes = dados["competencia"]
-            if not valido("mes", mes):
-                raise ValueError
-            with Livro(self.server.banco) as livro:
-                r = livro.relatorio(mes)
-            return diretiva(C.RELATORIO, competencia=mes, receitasCentavos=r.receitas,
-                            despesasCentavos=r.despesas)
+            with Livro(self.server.banco) as livro, livro.db:
+                livro.db.execute("BEGIN")
+                return mensal(livro, mes)
         explicita = isinstance(dados, dict) and set(dados) == {"texto"}
         if explicita:
             dados = ler_texto_pix(dados["texto"])
@@ -395,7 +407,7 @@ class HTTP(BaseHTTPRequestHandler):
                 if type(numero) is not int or numero < 0:
                     raise ValueError
                 if int(ident) in lote.opcoes:
-                    escolhas[f"parcela_{lote.envio}_{ident}"] = ["nova" if numero == 0 else str(numero-1)]
+                    escolhas[f"parcela_{lote.envio}_{ident}"] = ["nova" if numero == 0 else str(numero)]
                 else:
                     decisoes[ident] = numero
             dados = dados["excluir"]
@@ -483,7 +495,7 @@ class HTTP(BaseHTTPRequestHandler):
                         r.update(estado="pendente", parcela=True, motivoRevisao="Confira a parcela",
                                  opcoes=["Registrar como compra separada"] + [
                                      f"Vincular à parcela {p['posicao']}/{p['quantidade']} · "
-                                     f"{d.transaction_date:%d/%m/%Y} · R$ {d.centavos//100},{d.centavos%100:02}"
+                                     f"{p['compra']} · {d.billing_month} · R$ {d.centavos//100},{d.centavos%100:02}"
                                      for p, d in candidatas])
                 self.server.lotes[self.id] = item, indices
                 return diretiva(C.LOTE, loteId=self.id, quantidadeConfirmadas=total,

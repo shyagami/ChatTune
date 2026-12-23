@@ -279,6 +279,34 @@ class Real(unittest.TestCase):
         enviar(pedido, 422)
         self.assertEqual(enviar({})[0]["total"], 20001)
 
+    def test_relatorio_mudanca_de_ciclo(self):
+        from datetime import datetime, date
+        from competencia import Dados, Natureza
+        with Livro(self.banco) as livro:
+            compra = Dados(Natureza.DESPESA, 10000, date(2026,6,29), "2026-06")
+            livro.gravar_compra("Loja", compra, 1, datetime.now())
+        self.assertEqual(self.http("GET", "/?relatorio")[0], 200)
+        lote = token_hex(16)
+        raw = b"data,descricao,valor\n2026-06-29,Loja,101.00"
+        self.http("POST", "/lote/"+lote, raw, {"X-Documento":"fatura", "X-Origem":"Azul",
+                                                "X-Competencia":"2026-07"})
+        self.fila.get(timeout=3)
+        self.id = lote
+        linha, = self.estado()["componente"]["props"]["linhas"]
+        self.assertIn("2026-06", linha["opcoes"][1])
+        pedido = json.dumps(dict(loteId=lote, linhaId=linha["linhaId"], opcao=1))
+        status, _, resposta = self.http("POST", "/previa-relatorio", pedido)
+        self.assertEqual(status, 200)
+        previa = json.loads(resposta)["props"]
+        self.assertEqual(previa["despesasCentavos"], 10000)
+        self.assertEqual(previa["divergencias"][0]["valorCobradoCentavos"], 10100)
+        self.post("confirmar", dict(excluir=[], decisoes={linha["linhaId"]:1}), ident=lote)
+        self.assertEqual(self.http("POST", "/previa-relatorio", pedido)[0], 422)
+        for mes, esperado in (("2026-06", 0), ("2026-07", 10100)):
+            card = self.post("relatorio", dict(competencia=mes))[-2][1]
+            self.assertEqual(card["props"]["despesasCentavos"], esperado)
+            self.assertEqual(card["props"]["divergencias"], [])
+
     def test_central_importacao(self):
         def carregar():
             self.id = token_hex(16)

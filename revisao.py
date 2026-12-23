@@ -11,7 +11,7 @@ from time import monotonic
 from xml.etree import ElementTree
 
 from catalogo import Componente, montar
-from competencia import Dados, Livro, Natureza
+from competencia import Dados, Livro, Natureza, distancia_meses
 from importacao import Formato, Revisao, interpretar
 from conciliacao import ENTRADAS, ROTULOS, opcoes
 
@@ -96,7 +96,7 @@ class Lote:
 
     def _ler(self, livro, formato, linhas, avancar):
         vistas = set()
-        por_mes = {}
+        por_mes = None
         for indice, linha in enumerate(linhas, 1):
             if not linha.chave or linha.chave in vistas:
                 raise ValueError("Identificação ausente ou repetida no lote")
@@ -168,11 +168,22 @@ class Lote:
                         self.detalhes[linha.chave] = (categoria, nome)
                     if resultado.natureza == Natureza.DESPESA and linha.chave not in self.encargos and (not linha.conta or formato == Formato.CSV_FATURA):
                         mes = resultado.billing_month
-                        if mes not in por_mes:
-                            por_mes[mes] = [(r, livro.obter(r["chave"]).dados)
-                                            for r in livro.candidatas(mes)]
-                        if por_mes[mes]:
-                            self.opcoes[indice] = (linha.chave, por_mes[mes])
+                        if por_mes is None:
+                            por_mes = {}
+                            for r in livro.candidatas():
+                                d = Dados(Natureza.DESPESA, r["centavos"],
+                                          date.fromisoformat(r["transaction_date"]), r["billing_month"])
+                                por_mes.setdefault(d.billing_month, []).append((r, d))
+                        candidatas = por_mes.get(mes, [])
+                        if formato == Formato.CSV_FATURA:
+                            descricao = " " + normalizar(linha.campos.get("descricao", "")) + " "
+                            candidatas = candidatas + [
+                                (r, d) for ciclo, itens in por_mes.items()
+                                if abs(distancia_meses(mes, ciclo)) == 1
+                                for r, d in itens
+                                if " " + normalizar(r["compra"]) + " " in descricao]
+                        if candidatas:
+                            self.opcoes[indice] = (linha.chave, candidatas)
                     reais, centavos = divmod(resultado.centavos, 100)
                     tipo = "Saída" if ident in self.saidas else "Entrada" if ident in self.entradas else resultado.natureza.value
                     resumo = f"{tipo} de R$ {reais},{centavos:02}"
@@ -205,6 +216,32 @@ class Lote:
             self.resumos.append(f"Linha {indice} — {resumo}")
         if not vistas:
             raise ValueError("Lote vazio")
+
+    def previa_mensal(self, livro, indice, numero):
+        """Compara apenas a parcela escolhida, sem confirmar a importação."""
+        from relatorio import mensal
+        with self._lock:
+            self._validar()
+            if (self.confirmado or indice not in self.opcoes or type(numero) is not int
+                    or not 1 <= numero <= len(self.opcoes[indice][1])):
+                raise ValueError("Selecione uma parcela disponível.")
+            origem, candidatas = self.opcoes[indice]
+            parcela, anterior = candidatas[numero-1]
+            atual = livro.obter(parcela["chave"])
+            livro.validar_envio(parcela["chave"], self.envio)
+            if atual.anterior is not None or atual.dados != anterior:
+                raise ValueError("Parcela alterada. Atualize a revisão.")
+            cobranca = self.aceitas[origem]
+            divergencias = []
+            if (anterior.centavos != cobranca.centavos or
+                    anterior.billing_month != cobranca.billing_month):
+                divergencias.append(dict(
+                    lancamentoId=parcela["chave"],
+                    descricao=f"{parcela['compra']} · {parcela['posicao']}/{parcela['quantidade']}",
+                    valorRegistradoCentavos=anterior.centavos,
+                    valorCobradoCentavos=cobranca.centavos,
+                    competenciaCobrada=cobranca.billing_month))
+            return mensal(livro, anterior.billing_month, divergencias)
 
     def _descartar(self):
         self.original.close()
