@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="pt-BR">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ChatTune · Dívidas</title>
+<style>
+*{box-sizing:border-box}body{max-width:48rem;margin:auto;padding:1rem;background:#f4f7f6;color:#173734;font:1rem/1.5 system-ui}
+a,summary{color:#10655b}summary{cursor:pointer;padding:.6rem 0;font-weight:600}
+h1{font-size:1.7rem;margin-bottom:.4rem}h2{font-size:1.25rem;margin-top:1.6rem}h3,p{margin:.4rem 0}
+article{margin:.8rem 0;border-radius:1rem;background:white;border:1px solid #dce7e4;padding:1rem;overflow-wrap:anywhere}
+form,.valores{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),1fr));gap:.7rem;margin:.6rem 0}
+.valores{background:#edf6f2;border-radius:.6rem;padding:.75rem}.valores strong{display:block;font-size:1.3rem}
+input,select,textarea,button{font:inherit;width:100%;padding:.7rem;border:1px solid #9eb9b4;border-radius:.55rem;display:block}
+input[type=checkbox]{display:inline;width:auto}button{background:#10655b;color:white;border:0;cursor:pointer}button:disabled{opacity:.55}
+.wide,button,output,small{grid-column:1/-1}output{display:block;color:#8b4908}small{color:#49665f}
+details{border-top:1px solid #dce7e4;margin-top:.6rem}li{margin-bottom:.7rem}ol{padding-left:1.4rem}
+</style>
+<a href="/">← Importar documento</a>
+<h1>Empréstimos e dívidas</h1>
+<p>Confira as entradas classificadas como empréstimo. O saldo mostra o principal contratado menos as amortizações registradas. Juros futuros e encargos em aberto não são estimados.</p>
+<output id="estado" role="status">Consultando…</output>
+<h2>Entradas sem contrato</h2>
+<section id="livres"></section>
+<h2>Contratos</h2>
+<section id="contratos"></section>
+<template id="cadastro">
+<details><summary>Criar contrato</summary>
+<form>
+<label>Apelido do contrato<input name="nome" required maxlength="64" placeholder="Ex. Crédito A"></label>
+<label>Principal contratado (R$)<input name="principal" required inputmode="decimal"></label>
+<label class="wide">Condições do contrato<textarea name="condicoes" required maxlength="500" placeholder="Taxa, prazo, vencimentos e encargos acordados. Evite dados pessoais."></textarea></label>
+<small>O principal pode ser diferente do valor líquido recebido.</small>
+<label class="wide"><input type="checkbox" name="confirmado" required> Conferi o principal e as condições no contrato.</label>
+<button>Confirmar contrato e vincular</button><output role="alert"></output>
+</form></details>
+</template>
+<template id="pagamento">
+<details><summary>Registrar pagamento</summary>
+<form>
+<label>Data do pagamento<input name="dia" required type="date"></label>
+<label>Total pago (R$)<input name="total" required inputmode="decimal"></label>
+<label>Amortização (R$)<input name="amortizacao" required inputmode="decimal"></label>
+<label>Juros pagos (R$)<input name="juros" required inputmode="decimal" value="0,00"></label>
+<label>Encargos pagos (R$)<input name="encargos" required inputmode="decimal" value="0,00"></label>
+<small>Use os valores do comprovante. O registro atualiza apenas o histórico da dívida e não cria outra saída no relatório mensal.</small>
+<button>Confirmar pagamento</button><output role="alert"></output>
+</form></details>
+</template>
+<script>
+const estado=document.querySelector('#estado'),livres=document.querySelector('#livres'),contratos=document.querySelector('#contratos');
+const moeda=n=>(n/100).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
+const data=d=>d.split('-').reverse().join('/');
+function centavos(texto){
+  const m=/^([0-9]{1,13})(?:[,.]([0-9]{1,2}))?$/.exec(texto.trim());
+  if(!m)throw Error('Use valores como 1250,00, sem separador de milhar.');
+  return Number(m[1]+(m[2]||'').padEnd(2,'0'));
+}
+function criar(pai,tag,conteudo='',classe=''){
+  const e=document.createElement(tag);
+  e.textContent=conteudo;e.className=classe;pai.append(e);return e;
+}
+function modelo(pai,id){
+  const bloco=document.querySelector('#'+id).content.cloneNode(true);
+  const form=bloco.querySelector('form');pai.append(bloco);return form;
+}
+async function api(pedido){
+  const r=await fetch('/dividas',{method:'POST',headers:{'Content-Type':'application/json','X-ChatTune':'1'},body:JSON.stringify(pedido)});
+  const d=await r.json();
+  if(!r.ok)throw Error(d.erro);
+  return d;
+}
+function preparar(form,base){
+  form.onsubmit=async evento=>{
+    evento.preventDefault();
+    const erro=form.querySelector('output');
+    erro.textContent='';estado.textContent='';
+    document.querySelectorAll('button').forEach(b=>b.disabled=true);
+    try{
+      const p={...Object.fromEntries(new FormData(form)),...base};
+      for(const campo of ['principal','total','amortizacao','juros','encargos'])if(campo in p)p[campo]=centavos(p[campo]);
+      if(base.acao==='criar')p.confirmado=form.elements.confirmado.checked;
+      if(base.acao==='vincular')p.contrato=Number(p.contrato);
+      const resposta=await api(p);
+      exibir(resposta);
+      estado.textContent=p.acao==='pagar'?'Pagamento registrado.':'Entrada vinculada.';
+    }catch(e){erro.textContent=e.message;}
+    finally{document.querySelectorAll('button').forEach(b=>b.disabled=false);}
+  };
+}
+function resumo(e){
+  return data(e.dia)+' · '+moeda(e.centavos)+' · '+(e.descricao||'Empréstimo')+
+    (e.origem?' · Origem '+e.origem.slice(0,8):' · Origem indisponível');
+}
+function exibir(d){
+  livres.replaceChildren();contratos.replaceChildren();estado.textContent='';
+  if(!d.livres.length)criar(livres,'p','Nenhuma entrada aguardando vínculo.');
+  if(!d.contratos.length)criar(contratos,'p','Nenhum contrato cadastrado.');
+  for(const e of d.livres){
+    const a=criar(livres,'article'),base={chave:e.chave,dia:e.dia,recebido:e.centavos};
+    criar(a,'h3',resumo(e));
+    if(d.contratos.length){
+      const det=criar(a,'details');criar(det,'summary','Vincular a contrato existente');
+      const f=criar(det,'form'),sel=criar(criar(f,'label','Contrato'),'select');
+      sel.name='contrato';sel.required=true;sel.add(new Option('Selecione',''));
+      for(const c of d.contratos)sel.add(new Option(c.nome,c.id));
+      criar(f,'small','A liberação será vinculada sem alterar o principal contratado.');
+      criar(f,'button','Confirmar vínculo');criar(f,'output').setAttribute('role','alert');
+      preparar(f,{...base,acao:'vincular'});
+    }
+    preparar(modelo(a,'cadastro'),{...base,acao:'criar'});
+  }
+  for(const c of d.contratos){
+    const a=criar(contratos,'article');
+    criar(a,'h3',c.nome);
+    const valores=criar(a,'div','','valores');
+    criar(criar(valores,'div','Principal contratado'),'strong',moeda(c.principal));
+    criar(criar(valores,'div',c.saldo?'Principal em aberto':'Principal quitado'),'strong',moeda(c.saldo));
+    criar(a,'p',c.condicoes);
+    const entradas=criar(a,'details');
+    criar(entradas,'summary','Entradas vinculadas ('+c.entradas.length+')');
+    for(const e of c.entradas)criar(entradas,'p',resumo(e));
+    const hist=criar(a,'details');
+    criar(hist,'summary','Histórico de pagamentos ('+c.pagamentos.length+')');
+    if(!c.pagamentos.length)criar(hist,'p','Nenhum pagamento registrado.');
+    const lista=criar(hist,'ol');
+    for(const p of c.pagamentos){
+      const li=criar(lista,'li');
+      criar(li,'strong',data(p.dia)+' · Pago '+moeda(p.amortizacao+p.juros+p.encargos));
+      criar(li,'div','Amortização '+moeda(p.amortizacao)+' · Juros '+moeda(p.juros)+' · Encargos '+moeda(p.encargos));
+      criar(li,'div','Principal restante '+moeda(p.saldo));
+    }
+    const f=modelo(a,'pagamento');
+    const referencia=Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join('');
+    preparar(f,{acao:'pagar',contrato:c.id,versao:c.pagamentos.length,referencia});
+  }
+}
+api({}).then(exibir).catch(()=>estado.textContent='Falha ao consultar as dívidas. Recarregue a página.');
+</script>
+</html>

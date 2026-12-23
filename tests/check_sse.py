@@ -307,6 +307,28 @@ class Real(unittest.TestCase):
             self.assertEqual(card["props"]["despesasCentavos"], esperado)
             self.assertEqual(card["props"]["divergencias"], [])
 
+    def test_dividas(self):
+        from datetime import date, datetime
+        from competencia import Natureza
+        with Livro(self.banco) as livro:
+            livro.incluir(Natureza.EMPRESTIMO, "teste", 95000, date(2001,1,1), "Pix", datetime.now())
+        self.assertEqual(self.http("GET", "/dividas")[0], 200)
+        def enviar(pedido, esperado=200):
+            status, _, corpo = self.http("POST", "/dividas", json.dumps(pedido))
+            self.assertEqual(status, esperado)
+            return json.loads(corpo)
+        entrada, = enviar({})["livres"]
+        criar = dict(acao="criar", nome="Teste", chave=entrada["chave"], dia=entrada["dia"],
+                     recebido=95000, principal=100000, condicoes="Parcelas mensais")
+        enviar(criar, 422)
+        contrato, = enviar(dict(criar, confirmado=True))["contratos"]
+        self.assertEqual(contrato["saldo"], 100000)
+        pagar = dict(acao="pagar", contrato=contrato["id"], referencia=token_hex(16), versao=0,
+                     dia="2001-02-01", total=23500, amortizacao=20000, juros=3000, encargos=500)
+        self.assertEqual(enviar(pagar)["contratos"][0]["saldo"], 80000)
+        self.assertEqual(len(enviar(pagar)["contratos"][0]["pagamentos"]), 1)
+        self.assertEqual(self.post("relatorio", dict(competencia="2001-01"))[-2][1]["props"]["receitasCentavos"], 0)
+
     def test_central_importacao(self):
         def carregar():
             self.id = token_hex(16)

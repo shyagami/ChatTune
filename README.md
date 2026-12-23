@@ -34,10 +34,10 @@ A análise em `/layout` ocorre antes do lote SSE. O servidor perfila os tipos lo
 
 `documentos.llm_externo` é um adaptador HTTPS compatível com `/v1/chat/completions` para uso como transporte de `preparar_documento`. Permanece desativado por padrão. Exige host, modelo, chave, lista independente de nomes comerciais verificados e categorias permitidas configurados pelo servidor. Use um segredo de ambiente, sem gravá-lo no repositório. O único campo do documento admitido no pedido é a descrição comercial verificada pela D04. Uma resposta desconhecida, redirecionamento ou falha exige revisão. O adaptador não recebe documentos completos nem substitui o interpretador local quando este falha.
 
-## Nota para a etapa de empréstimos e dívidas ativas
+## Empréstimos e dívidas ativas
 
 Manter a classificação **Empréstimo** nas entradas de recursos que deverão ser devolvidos. Essas entradas ficam fora das receitas. A classificação por si só não cria uma dívida nem define vencimentos.
 
-Ao implementar o controle de dívidas, recuperar também as entradas já confirmadas com `natureza = 'emprestimo'` em `lancamentos_ativos`. Usar a chave do lançamento para vincular cada entrada ao contrato correspondente, preservando data, valor e origem disponível. Apresentar as entradas ainda sem vínculo para conciliação e evitar criar a mesma dívida duas vezes em reimportações.
+Abra **Dívidas** em `/dividas` para consultar entradas confirmadas, inclusive anteriores à instalação do módulo. Cada entrada pode ser vinculada uma vez. Use **Vincular a contrato existente** para outra liberação do mesmo contrato. O vínculo conserva a chave, o valor líquido, a data e a origem disponível.
 
-Rastrear os pagamentos posteriores por dívida, distinguindo amortização do principal, juros e encargos. Confirmar as condições do contrato antes de calcular o saldo devedor, pois o valor líquido recebido pode diferir do principal contratado.
+Para criar um contrato, confira o principal contratado e descreva as condições acordadas. O histórico registra pagamentos efetivos com amortização, juros e encargos informados separadamente. O principal em aberto corresponde ao principal confirmado menos as amortizações. Não há projeção automática de juros, cálculo de liquidação ou alteração do relatório mensal pelo registro auxiliar. Veja [cenários da CTUNE-59](tests/CTUNE-59.md).

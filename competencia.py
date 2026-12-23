@@ -133,6 +133,24 @@ class Livro:
                 tipo TEXT NOT NULL CHECK(tipo IN ('tarifa','imposto','juros','multa')),
                 restituicao INTEGER NOT NULL CHECK(restituicao IN (0,1))
             ) STRICT;
+            CREATE TABLE IF NOT EXISTS dividas (
+                id INTEGER PRIMARY KEY, nome TEXT NOT NULL, identidade TEXT NOT NULL UNIQUE,
+                principal INTEGER NOT NULL CHECK(principal>0), condicoes TEXT NOT NULL,
+                criado TEXT NOT NULL
+            ) STRICT;
+            CREATE TABLE IF NOT EXISTS entradas_divida (
+                chave TEXT PRIMARY KEY REFERENCES lancamentos(chave),
+                contrato INTEGER NOT NULL REFERENCES dividas(id), vinculado TEXT NOT NULL
+            ) STRICT;
+            CREATE TABLE IF NOT EXISTS pagamentos_divida (
+                id INTEGER PRIMARY KEY, referencia TEXT NOT NULL UNIQUE,
+                contrato INTEGER NOT NULL REFERENCES dividas(id), dia TEXT NOT NULL,
+                amortizacao INTEGER NOT NULL CHECK(amortizacao>=0),
+                juros INTEGER NOT NULL CHECK(juros>=0),
+                encargos INTEGER NOT NULL CHECK(encargos>=0), criado TEXT NOT NULL,
+                CHECK(amortizacao+juros+encargos>0)
+            ) STRICT;
+            CREATE INDEX IF NOT EXISTS historico_divida ON pagamentos_divida(contrato,dia,id);
             CREATE TABLE IF NOT EXISTS pagamentos (
                 numero INTEGER PRIMARY KEY, chave TEXT UNIQUE NOT NULL REFERENCES lancamentos(chave),
                 origem TEXT, cartao TEXT, fatura TEXT,
